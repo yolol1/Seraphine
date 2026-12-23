@@ -2,6 +2,7 @@ import os
 import json
 import time
 import hashlib
+import asyncio
 from typing import Optional
 
 import aiohttp
@@ -41,6 +42,8 @@ class Opgg:
     def __init__(self):
         self.apiSession = None
         self.webSession = None
+        # OP.GG 的 RSC 会话访问强化页后会污染后续 items 响应，出装使用独立会话。
+        self.mayhemItemSession = None
         self._mayhemSlugCache = {}
         self._augmentIconFailedAt = {}
         os.makedirs(_OPGG_AUGMENT_CACHE_DIR, exist_ok=True)
@@ -50,6 +53,8 @@ class Opgg:
             self.apiSession = aiohttp.ClientSession("https://lol-api-champion.op.gg")
         if self.webSession is None or self.webSession.closed:
             self.webSession = aiohttp.ClientSession("https://www.op.gg")
+        if self.mayhemItemSession is None or self.mayhemItemSession.closed:
+            self.mayhemItemSession = aiohttp.ClientSession("https://www.op.gg")
         try:
             await static_data.ensure_loaded()
         except (aiohttp.ClientError, OSError, RuntimeError) as e:
@@ -60,6 +65,8 @@ class Opgg:
             await self.apiSession.close()
         if self.webSession:
             await self.webSession.close()
+        if self.mayhemItemSession:
+            await self.mayhemItemSession.close()
 
     @alru_cache(maxsize=512)
     async def __fetchTierList(self, region, mode, tier) -> dict:
@@ -80,22 +87,41 @@ class Opgg:
 
         return await self.__getApi(url, params)
 
-    @alru_cache(maxsize=512)
-    async def __fetchRsc(self, path) -> Optional[dict]:
+    async def __requestRsc(self, session, path) -> str:
         headers = dict(_RSC_HEADERS)
         headers['Next-Url'] = path
         timeout = aiohttp.ClientTimeout(total=20)
+        async with session.get(path, headers=headers, ssl=False, proxy=None, timeout=timeout) as res:
+            if res.status != 200:
+                body = await res.text()
+                raise ConnectionError(f"OPGG RSC {path} returned {res.status}: {body[:200]}")
+            return await res.text()
+
+    @alru_cache(maxsize=512)
+    async def __fetchRscCached(self, path) -> str:
+        if self.webSession is None or self.webSession.closed:
+            await self.start()
+        return await self.__requestRsc(self.webSession, path)
+
+    async def __fetchRsc(self, path) -> Optional[str]:
         try:
-            async with self.webSession.get(path, headers=headers, ssl=False, proxy=None, timeout=timeout) as res:
-                if res.status != 200:
-                    body = await res.text()
-                    from app.common.logger import logger
-                    logger.warning(f"OPGG RSC {path} returned {res.status}: {body[:200]}", TAG)
-                    return None
-                return await res.text()
+            return await self.__fetchRscCached(path)
         except Exception as e:
             from app.common.logger import logger
             logger.warning(f"OPGG RSC {path} fetch failed: {e}", TAG)
+            return None
+
+    @alru_cache(maxsize=512)
+    async def __fetchMayhemItemRscCached(self, path) -> str:
+        if self.mayhemItemSession is None or self.mayhemItemSession.closed:
+            await self.start()
+        return await self.__requestRsc(self.mayhemItemSession, path)
+
+    async def __fetchMayhemItemRsc(self, path) -> Optional[str]:
+        try:
+            return await self.__fetchMayhemItemRscCached(path)
+        except Exception as e:
+            logger.warning(f"OPGG Mayhem item RSC {path} fetch failed: {e}", TAG)
             return None
 
     @alru_cache(maxsize=256)
@@ -138,13 +164,28 @@ class Opgg:
                         a['desc'] = desc_map[aid]
         return en_augs
 
-    @alru_cache(maxsize=512)
     async def __fetchMayhemItems(self, champion_slug) -> Optional[dict]:
+        last_error = None
+        for attempt in range(2):
+            try:
+                return await self.__fetchMayhemItemsCached(champion_slug)
+            except Exception as e:
+                last_error = e
+                if attempt == 0:
+                    await asyncio.sleep(0.3)
+        logger.warning(f"OPGG Mayhem items {champion_slug} fetch failed: {last_error}", TAG)
+        return None
+
+    @alru_cache(maxsize=512)
+    async def __fetchMayhemItemsCached(self, champion_slug) -> dict:
         path = f'/lol/modes/aram-mayhem/{champion_slug}/items'
-        text = await self.__fetchRsc(path)
+        text = await self.__fetchMayhemItemRsc(path)
         if not text:
-            return None
-        return _extractMayhemItemsFromRsc(text)
+            raise ConnectionError(f"OPGG RSC {path} unavailable")
+        items = _extractMayhemItemsFromRsc(text)
+        if not items:
+            raise ConnectionError(f"OPGG Mayhem items missing for {champion_slug}")
+        return items
 
     async def __getMayhemChampionSlug(self, championId) -> Optional[str]:
         if championId in self._mayhemSlugCache:
@@ -162,8 +203,21 @@ class Opgg:
 
         return slug
 
-    @alru_cache(maxsize=512)
     async def getChampionBuild(self, region, mode, championId, position, tier) -> dict:
+        mayhem_items = None
+        if mode == 'aram_mayhem':
+            # 必须先取 items 再取 augments：OP.GG 的 RSC 会话在访问强化页后
+            # 会把同一会话里的 items 请求返回成强化页，导致出装解析为空。
+            mayhem_items = await self.__fetchMayhemItemsForChampion(championId)
+        result = await self.__getChampionBuildCached(
+            region, mode, championId, position, tier)
+        if mode == 'aram_mayhem' and mayhem_items:
+            data = result.get('data') or {}
+            data['items'] = await OpggDataParser.parseMayhemItems(mayhem_items)
+        return result
+
+    @alru_cache(maxsize=512)
+    async def __getChampionBuildCached(self, region, mode, championId, position, tier) -> dict:
         positions = await self.getChampionPositions(region, championId, tier)
         resolved = _resolveMode(mode)
         if position not in positions and resolved == 'ranked':
@@ -181,17 +235,13 @@ class Opgg:
             res = await OpggDataParser.parseOtherChampionBuild(raw, position)
 
         if mode == 'aram_mayhem':
-            mayhem_items = await self.__fetchMayhemItemsForChampion(championId)
-            if mayhem_items:
-                res['items'] = await OpggDataParser.parseMayhemItems(mayhem_items)
-            else:
-                # 普通 ARAM 出装与海克斯大乱斗差异很大，不能作为降级数据展示。
-                res['items'] = {
-                    'boots': [],
-                    'startItems': [],
-                    'coreItems': [],
-                    'lastItems': [],
-                }
+            # 专用出装不进入长期构建缓存；失败后在公共入口按需重试。
+            res['items'] = {
+                'boots': [],
+                'startItems': [],
+                'coreItems': [],
+                'lastItems': [],
+            }
             augments = await self.__fetchMayhemAugmentsForChampion(championId)
             if augments:
                 res['augments'] = augments

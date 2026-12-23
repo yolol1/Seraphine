@@ -1,6 +1,6 @@
 import asyncio
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.lol.opgg import (
     Opgg,
@@ -133,3 +133,143 @@ def test_mayhem_build_hides_items_when_mode_data_is_unavailable():
         'coreItems': [],
         'lastItems': [],
     }
+
+
+def test_failed_rsc_response_is_not_cached():
+    class Response:
+        def __init__(self, status, text):
+            self.status = status
+            self._text = text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def text(self):
+            return self._text
+
+    class Session:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+            self.responses = [Response(503, 'unavailable'), Response(200, 'ok')]
+
+        def get(self, *args, **kwargs):
+            response = self.responses[self.calls]
+            self.calls += 1
+            return response
+
+    async def run():
+        opgg = Opgg()
+        opgg.webSession = Session()
+        first = await opgg._Opgg__fetchRsc('/mayhem-test')
+        second = await opgg._Opgg__fetchRsc('/mayhem-test')
+        return first, second, opgg.webSession.calls
+
+    first, second, calls = asyncio.run(run())
+
+    assert first is None
+    assert second == 'ok'
+    assert calls == 2
+
+
+def test_mayhem_items_use_dedicated_rsc_session():
+    response = MagicMock(status=200)
+    response.__aenter__ = AsyncMock(return_value=response)
+    response.__aexit__ = AsyncMock(return_value=False)
+    response.text = AsyncMock(return_value='item page')
+
+    poisoned_session = MagicMock(closed=False)
+    poisoned_session.get.side_effect = AssertionError('augment session must not be used')
+    item_session = MagicMock(closed=False)
+    item_session.get.return_value = response
+
+    async def run():
+        opgg = Opgg()
+        opgg.webSession = poisoned_session
+        opgg.mayhemItemSession = item_session
+        return await opgg._Opgg__fetchMayhemItemRsc('/lol/modes/aram-mayhem/vi/items')
+
+    assert asyncio.run(run()) == 'item page'
+    poisoned_session.get.assert_not_called()
+    item_session.get.assert_called_once()
+
+
+def test_cached_empty_mayhem_build_retries_items():
+    cached = {
+        'data': {
+            'items': {
+                'boots': [],
+                'startItems': [],
+                'coreItems': [],
+                'lastItems': [],
+            },
+        },
+        'version': '1.0',
+        'mode': 'aram_mayhem',
+    }
+    mayhem_items = {
+        'core': [
+            {'ids': [3078, 6333], 'play': 10, 'win': 6, 'pick_rate': 50},
+        ],
+    }
+
+    async def fake_icon(item_id):
+        return f'icon-{item_id}'
+
+    async def run():
+        opgg = Opgg()
+        opgg._Opgg__getChampionBuildCached = AsyncMock(return_value=cached)
+        opgg._Opgg__fetchMayhemItemsForChampion = AsyncMock(return_value=mayhem_items)
+        return await opgg.getChampionBuild('kr', 'aram_mayhem', 254, 'none', 'emerald_plus')
+
+    with patch('app.lol.opgg.safeGetItemIcon', fake_icon):
+        result = asyncio.run(run())
+
+    assert result['data']['items']['coreItems'][0]['icons'] == [
+        'icon-3078', 'icon-6333',
+    ]
+
+
+def test_mayhem_fetches_items_before_cached_build_and_augments():
+    calls = []
+    mayhem_items = {
+        'core': [
+            {'ids': [3078, 6333], 'play': 10, 'win': 6, 'pick_rate': 50},
+        ],
+    }
+    cached = {
+        'data': {
+            'items': {
+                'boots': [],
+                'startItems': [],
+                'coreItems': [],
+                'lastItems': [],
+            },
+        },
+    }
+
+    async def fake_icon(item_id):
+        return f'icon-{item_id}'
+
+    async def run():
+        opgg = Opgg()
+
+        async def fetch_items(champion_id):
+            calls.append(('items', champion_id))
+            return mayhem_items
+
+        async def load_cached_build(*args):
+            calls.append(('build', args[2]))
+            return cached
+
+        opgg._Opgg__fetchMayhemItemsForChampion = fetch_items
+        opgg._Opgg__getChampionBuildCached = load_cached_build
+        return await opgg.getChampionBuild('kr', 'aram_mayhem', 254, 'none', 'emerald_plus')
+
+    with patch('app.lol.opgg.safeGetItemIcon', fake_icon):
+        asyncio.run(run())
+
+    assert calls == [('items', 254), ('build', 254)]
