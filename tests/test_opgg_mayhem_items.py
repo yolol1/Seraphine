@@ -1,0 +1,135 @@
+import asyncio
+import json
+from unittest.mock import AsyncMock, patch
+
+from app.lol.opgg import (
+    Opgg,
+    OpggDataParser,
+    _extractMayhemItemsFromRsc,
+)
+
+
+def _section(title, rows):
+    payload = json.dumps(rows, separators=(',', ':'))
+    return f'"children":"{title}","component":{{"data":{payload}}}'
+
+
+def _mayhem_rsc():
+    stats = {'pick_rate': 50, 'play': 10, 'win_rate': 60}
+    return ','.join([
+        _section('Core builds', [{**stats, 'ids': [3078, 6333]}]),
+        _section('Starter items', [{**stats, 'ids': [1036, 2003]}]),
+        _section('Boots', [{**stats, 'ids': [3047]}]),
+        _section('Items', [{**stats, 'ids': [3078]}, {**stats, 'ids': [6333]}]),
+    ])
+
+
+def test_extract_mayhem_items_from_rsc():
+    raw = _extractMayhemItemsFromRsc(_mayhem_rsc())
+
+    assert raw['core'][0]['ids'] == [3078, 6333]
+    assert raw['starter'][0]['ids'] == [1036, 2003]
+    assert raw['boots'][0]['ids'] == [3047]
+    assert [row['ids'][0] for row in raw['items']] == [3078, 6333]
+
+
+def test_parse_mayhem_items_normalizes_rsc_stats():
+    raw = _extractMayhemItemsFromRsc(_mayhem_rsc())
+
+    async def fake_icon(item_id):
+        return f'icon-{item_id}'
+
+    with patch('app.lol.opgg.safeGetItemIcon', fake_icon):
+        parsed = asyncio.run(OpggDataParser.parseMayhemItems(raw))
+
+    assert parsed['coreItems'][0] == {
+        'icons': ['icon-3078', 'icon-6333'],
+        'play': 10,
+        'win': 6,
+        'pickRate': 0.5,
+    }
+    assert parsed['lastItems'] == ['icon-3078', 'icon-6333']
+
+
+def test_mayhem_build_does_not_use_regular_aram_items():
+    regular_aram = {
+        'meta': {'version': '1.0'},
+        'data': {
+            'summary': {
+                'id': 5,
+                'average_stats': {
+                    'win_rate': 0.5,
+                    'pick_rate': 0.1,
+                    'ban_rate': None,
+                    'kda': 2.0,
+                    'tier': 2,
+                    'rank': 40,
+                },
+            },
+            'core_items': [
+                {'ids': [6657], 'play': 20, 'win': 10, 'pick_rate': 0.2},
+            ],
+        },
+    }
+    mayhem_items = {
+        'core': [
+            {'ids': [3078, 6333], 'play': 10, 'win': 6, 'pick_rate': 50},
+        ],
+    }
+
+    async def fake_icon(item_id):
+        return f'icon-{item_id}'
+
+    async def run():
+        opgg = Opgg()
+        opgg.getChampionPositions = AsyncMock(return_value=[])
+        opgg._Opgg__fetchChampionBuild = AsyncMock(return_value=regular_aram)
+        opgg._Opgg__fetchMayhemItemsForChampion = AsyncMock(return_value=mayhem_items)
+        opgg._Opgg__fetchMayhemAugmentsForChampion = AsyncMock(return_value=[])
+        opgg._Opgg__fetchMayhemChampionSummary = AsyncMock(return_value=None)
+        return await opgg.getChampionBuild('global', 'aram_mayhem', 901, 'none', 'all')
+
+    with patch('app.lol.opgg.safeGetItemIcon', fake_icon), \
+            patch('app.lol.opgg.safeGetChampionIcon', fake_icon), \
+            patch('app.lol.opgg.safeGetChampionName', fake_icon):
+        result = asyncio.run(run())
+
+    core_items = result['data']['items']['coreItems']
+    assert len(core_items) == 1
+    assert core_items[0]['icons'] == ['icon-3078', 'icon-6333']
+    assert 6657 not in result['data']['items']['lastItems']
+
+
+def test_mayhem_build_hides_items_when_mode_data_is_unavailable():
+    regular_aram = {
+        'meta': {'version': '1.0'},
+        'data': {
+            'summary': {'id': 5, 'average_stats': {}},
+            'core_items': [
+                {'ids': [6657], 'play': 20, 'win': 10, 'pick_rate': 0.2},
+            ],
+        },
+    }
+
+    async def run():
+        opgg = Opgg()
+        opgg.getChampionPositions = AsyncMock(return_value=[])
+        opgg._Opgg__fetchChampionBuild = AsyncMock(return_value=regular_aram)
+        opgg._Opgg__fetchMayhemItemsForChampion = AsyncMock(return_value=None)
+        opgg._Opgg__fetchMayhemAugmentsForChampion = AsyncMock(return_value=[])
+        opgg._Opgg__fetchMayhemChampionSummary = AsyncMock(return_value=None)
+        return await opgg.getChampionBuild('global', 'aram_mayhem', 902, 'none', 'all')
+
+    async def fake_icon(item_id):
+        return f'icon-{item_id}'
+
+    with patch('app.lol.opgg.safeGetItemIcon', fake_icon), \
+            patch('app.lol.opgg.safeGetChampionIcon', fake_icon):
+        result = asyncio.run(run())
+
+    assert result['data']['items'] == {
+        'boots': [],
+        'startItems': [],
+        'coreItems': [],
+        'lastItems': [],
+    }

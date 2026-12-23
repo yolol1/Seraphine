@@ -138,6 +138,14 @@ class Opgg:
                         a['desc'] = desc_map[aid]
         return en_augs
 
+    @alru_cache(maxsize=512)
+    async def __fetchMayhemItems(self, champion_slug) -> Optional[dict]:
+        path = f'/lol/modes/aram-mayhem/{champion_slug}/items'
+        text = await self.__fetchRsc(path)
+        if not text:
+            return None
+        return _extractMayhemItemsFromRsc(text)
+
     async def __getMayhemChampionSlug(self, championId) -> Optional[str]:
         if championId in self._mayhemSlugCache:
             return self._mayhemSlugCache[championId]
@@ -173,6 +181,17 @@ class Opgg:
             res = await OpggDataParser.parseOtherChampionBuild(raw, position)
 
         if mode == 'aram_mayhem':
+            mayhem_items = await self.__fetchMayhemItemsForChampion(championId)
+            if mayhem_items:
+                res['items'] = await OpggDataParser.parseMayhemItems(mayhem_items)
+            else:
+                # 普通 ARAM 出装与海克斯大乱斗差异很大，不能作为降级数据展示。
+                res['items'] = {
+                    'boots': [],
+                    'startItems': [],
+                    'coreItems': [],
+                    'lastItems': [],
+                }
             augments = await self.__fetchMayhemAugmentsForChampion(championId)
             if augments:
                 res['augments'] = augments
@@ -187,6 +206,12 @@ class Opgg:
             'version': (raw.get('meta') or {}).get('version', 'unknown'),
             'mode': mode,
         }
+
+    async def __fetchMayhemItemsForChampion(self, championId) -> Optional[dict]:
+        slug = await self.__getMayhemChampionSlug(championId)
+        if not slug:
+            return None
+        return await self.__fetchMayhemItems(slug)
 
     async def __fetchMayhemAugmentsForChampion(self, championId) -> Optional[dict]:
         slug = await self.__getMayhemChampionSlug(championId)
@@ -451,6 +476,40 @@ def _extractAugmentsFromRsc(text):
                 return arr
         idx = pos + 1
     return None
+
+
+def _extractItemSectionFromRsc(text, title):
+    """按 RSC 中的区块标题提取装备数组。"""
+    marker = f'"children":"{title}"'
+    idx = 0
+    while True:
+        found = text.find(marker, idx)
+        if found < 0:
+            return None
+
+        data_at = text.find('"data":[', found + len(marker))
+        if 0 <= data_at - found <= 12000:
+            arr = _extractJsonArrayAt(text, data_at)
+            if arr and isinstance(arr[0], dict) and {
+                    'ids', 'play', 'win_rate', 'pick_rate'}.issubset(arr[0]):
+                return arr
+        idx = found + len(marker)
+
+
+def _extractMayhemItemsFromRsc(text):
+    sections = {
+        'core': 'Core builds',
+        'starter': 'Starter items',
+        'boots': 'Boots',
+        'items': 'Items',
+    }
+    result = {
+        key: _extractItemSectionFromRsc(text, title)
+        for key, title in sections.items()
+    }
+    if not any(result.values()):
+        return None
+    return result
 
 
 def _extractJsonArrayAt(text, pos):
@@ -737,6 +796,46 @@ class OpggDataParser:
                 "weakAgainst": weakAgainst,
             },
             "perks": perks,
+        }
+
+    @staticmethod
+    async def parseMayhemItems(data) -> dict:
+        data = data or {}
+
+        async def _parse_group(key, limit):
+            result = []
+            for entry in (data.get(key) or [])[:limit]:
+                if not isinstance(entry, dict):
+                    continue
+                ids = [item_id for item_id in (entry.get('ids') or [])
+                       if item_id is not None]
+                play = int(entry.get('play') or 0)
+                if not ids or play <= 0:
+                    continue
+
+                win_rate = float(entry.get('win_rate') or 0) / 100
+                pick_rate = float(entry.get('pick_rate') or 0) / 100
+                result.append({
+                    'icons': [await safeGetItemIcon(item_id) for item_id in ids],
+                    'play': play,
+                    'win': round(play * win_rate),
+                    'pickRate': pick_rate,
+                })
+            return result
+
+        last_items = []
+        for entry in (data.get('items') or [])[:16]:
+            if not isinstance(entry, dict):
+                continue
+            ids = entry.get('ids') or []
+            if ids and ids[0] is not None:
+                last_items.append(await safeGetItemIcon(ids[0]))
+
+        return {
+            'boots': await _parse_group('boots', 3),
+            'startItems': await _parse_group('starter', 3),
+            'coreItems': await _parse_group('core', 5),
+            'lastItems': last_items,
         }
 
     @staticmethod

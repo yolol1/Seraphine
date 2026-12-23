@@ -619,12 +619,18 @@ class ChampionItemWidget(BuildWidgetBase):
                 layout.addWidget(label)
 
     def updateWidget(self, data):
-        self.__updateLayout(self.startItems, data['startItems'])
-        self.__updateLayout(self.boots, data['boots'])
-        self.__updateLayout(self.coreItems, data['coreItems'])
-        self.__updateLayout(self.lastItems, data['lastItems'])
+        data = data or {}
+        start_items = data.get('startItems') or []
+        boots = data.get('boots') or []
+        core_items = data.get('coreItems') or []
+        last_items = data.get('lastItems') or []
 
-        self.setVisible(True)
+        self.__updateLayout(self.startItems, start_items)
+        self.__updateLayout(self.boots, boots)
+        self.__updateLayout(self.coreItems, core_items)
+        self.__updateLayout(self.lastItems, last_items)
+
+        self.setVisible(any((start_items, boots, core_items, last_items)))
 
 
 class CounterChampionWidget(QFrame):
