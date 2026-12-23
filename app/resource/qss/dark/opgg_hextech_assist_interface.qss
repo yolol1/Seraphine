@@ -76,22 +76,18 @@ HextechAssistInterface,
 
 #sectionLabel { font: bold 12px 'Microsoft YaHei', 'Segoe UI'; color: #dbe3eb; }
 
-QPushButton#mayhemTierTab {
-    min-height: 26px;
-    padding: 0 12px;
-    border: 1px solid rgba(135, 165, 195, 0.16);
-    border-radius: 13px;
-    font: 11px 'Microsoft YaHei', 'Segoe UI';
-    color: #aab7c4;
-    background-color: rgba(255, 255, 255, 0.045);
+#augmentTierColumn {
+    border: 1px solid rgba(135, 165, 195, 0.11);
+    border-radius: 7px;
+    background-color: rgba(255, 255, 255, 0.025);
 }
 
-QPushButton#mayhemTierTab:hover { background-color: rgba(255, 255, 255, 0.09); }
-
-QPushButton#mayhemTierTab:checked { border-color: #4d91cb; color: white; background-color: #3d7ead; }
-QPushButton#mayhemTierTab[tier="silver"]:checked { border-color: #8794a0; background-color: #68747f; }
-QPushButton#mayhemTierTab[tier="gold"]:checked { border-color: #c78a22; background-color: #a96f12; }
-QPushButton#mayhemTierTab[tier="prismatic"]:checked { border-color: #9d59cf; background-color: #7f3eb5; }
+#augmentTierTitle { font: bold 12px 'Microsoft YaHei', 'Segoe UI'; color: #c2ccd6; }
+#augmentTierTitle[tier="silver"] { color: #aeb9c3; }
+#augmentTierTitle[tier="gold"] { color: #dfb258; }
+#augmentTierTitle[tier="prismatic"] { color: #c184ee; }
+#augmentTierCount { font: 10px 'Segoe UI'; color: #8492a0; }
+#augmentColumnEmpty { font: 10px 'Microsoft YaHei', 'Segoe UI'; color: #7e8d9c; padding: 18px 0; }
 
 #recommendedAugmentBar {
     border: 1px solid rgba(135, 165, 195, 0.13);
