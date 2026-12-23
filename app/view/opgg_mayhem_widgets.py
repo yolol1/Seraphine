@@ -118,9 +118,15 @@ class MayhemHeroCard(QFrame):
             parts.append(f'T{tier}')
         if rank:
             parts.append(f'#{rank}')
+        winRate = summary.get('winRate')
+        pickRate = summary.get('pickRate')
+        if winRate is None and pickRate is None:
+            parts.append(self.tr('暂无数据'))
         self.subtitleLabel.setText('  ·  '.join(parts))
-        self.winRateValue.setText(f"{_percent(summary.get('winRate')):.1f}%")
-        self.pickRateValue.setText(f"{_percent(summary.get('pickRate')):.1f}%")
+        self.winRateValue.setText(
+            '--' if winRate is None else f'{_percent(winRate):.1f}%')
+        self.pickRateValue.setText(
+            '--' if pickRate is None else f'{_percent(pickRate):.1f}%')
 
 
 class _ItemIcons(QWidget):
@@ -278,7 +284,7 @@ class MayhemBuildSection(QFrame):
         cores = items.get('coreItems') or []
         common = items.get('lastItemEntries') or []
         if not any((starts, boots, cores, common)):
-            self.showError(self.tr('暂未获取到海克斯专用出装，请点击底部“刷新”重试'))
+            self.showError(self.tr('OP.GG 暂未提供该英雄的海克斯专用出装'))
             return
 
         _clearLayout(self.contentLayout)

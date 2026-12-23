@@ -243,7 +243,8 @@ class HextechAssistInterface(QFrame):
             self.__updateTierTabs()
             if not self.allAugments:
                 self.__clearRecommendList()
-                self.statusLabel.setText(self.tr("暂无强化数据，请点击刷新重试"))
+                self.statusLabel.setText(
+                    self.tr("OP.GG 暂未提供该英雄的强化数据"))
                 return
             self.__chooseDefaultTier()
             self.statusLabel.setText("")

@@ -572,6 +572,13 @@ class OpggWindow(OpggWindowBase):
             return
         # 同步 buildInterface 的 championId (供 __updateHextechAssist 读取)
         self.buildInterface.setCurrentChampionId(championId)
+        # 自动进入海克斯页时同步筛选器，避免页面写着海克斯、顶部却显示排位/Jungle。
+        self.modeComboBox.blockSignals(True)
+        try:
+            self.__setComboBoxCurrentData(self.modeComboBox, 'aram_mayhem')
+        finally:
+            self.modeComboBox.blockSignals(False)
+        self.positionComboBox.setVisible(False)
         # 直接切到辅助页, 异步加载数据 (不走转圈流程, 游戏内需即时响应)
         self.setCurrentInterface(self.hextechAssistInterface)
         import asyncio

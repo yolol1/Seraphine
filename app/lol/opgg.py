@@ -38,6 +38,17 @@ def _resolveMode(mode: str) -> str:
     return _MODE_ALIAS.get(mode, mode)
 
 
+def _normalizeChampionId(championId):
+    """将 600xx 特殊模式重复英雄 ID 归一化为正式基础 ID。"""
+    try:
+        championId = int(championId)
+    except (TypeError, ValueError):
+        return championId
+    if 60000 <= championId < 70000:
+        return championId - 60000
+    return championId
+
+
 class Opgg:
     def __init__(self):
         self.apiSession = None
@@ -188,6 +199,7 @@ class Opgg:
         return items
 
     async def __getMayhemChampionSlug(self, championId) -> Optional[str]:
+        championId = _normalizeChampionId(championId)
         if championId in self._mayhemSlugCache:
             return self._mayhemSlugCache[championId]
 
@@ -204,6 +216,7 @@ class Opgg:
         return slug
 
     async def getChampionBuild(self, region, mode, championId, position, tier) -> dict:
+        championId = _normalizeChampionId(championId)
         mayhem_items = None
         if mode == 'aram_mayhem':
             # 必须先取 items 再取 augments：OP.GG 的 RSC 会话在访问强化页后
@@ -397,6 +410,7 @@ class Opgg:
 
     @alru_cache(maxsize=512)
     async def getChampionPositions(self, region, championId, tier) -> Optional[list]:
+        championId = _normalizeChampionId(championId)
         data = await self.__fetchTierList(region, "ranked", tier)
 
         for item in (data.get('data') or []):

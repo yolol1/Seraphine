@@ -6,6 +6,7 @@ from app.lol.opgg import (
     Opgg,
     OpggDataParser,
     _extractMayhemItemsFromRsc,
+    _normalizeChampionId,
 )
 
 
@@ -22,6 +23,12 @@ def _mayhem_rsc():
         _section('Boots', [{**stats, 'ids': [3047]}]),
         _section('Items', [{**stats, 'ids': [3078]}, {**stats, 'ids': [6333]}]),
     ])
+
+
+def test_special_champion_ids_normalize_to_base_ids():
+    assert _normalizeChampionId(60036) == 36
+    assert _normalizeChampionId(60086) == 86
+    assert _normalizeChampionId(36) == 36
 
 
 def test_extract_mayhem_items_from_rsc():
@@ -276,3 +283,20 @@ def test_mayhem_fetches_items_before_cached_build_and_augments():
         asyncio.run(run())
 
     assert calls == [('items', 254), ('build', 254)]
+
+
+def test_mayhem_build_normalizes_special_champion_id_before_request():
+    async def run():
+        opgg = Opgg()
+        opgg._Opgg__fetchMayhemItemsForChampion = AsyncMock(return_value=None)
+        opgg._Opgg__getChampionBuildCached = AsyncMock(return_value={
+            'data': {'items': {}},
+        })
+        await opgg.getChampionBuild(
+            'kr', 'aram_mayhem', 60036, 'none', 'emerald_plus')
+        return opgg
+
+    opgg = asyncio.run(run())
+
+    opgg._Opgg__fetchMayhemItemsForChampion.assert_awaited_once_with(36)
+    assert opgg._Opgg__getChampionBuildCached.await_args.args[2] == 36

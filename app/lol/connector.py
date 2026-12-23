@@ -1911,6 +1911,21 @@ class JsonManager:
 
         self.champs = {item["id"]: item["name"] for item in champions}
 
+        # 部分英雄同时存在基础 ID 与 600xx 特殊模式 ID（例如祖安狂人
+        # 36/60036、盖伦 86/60086），且显示名完全相同。Live Client 只给
+        # 显示名，必须固定回查较小、可由 OP.GG/正式接口识别的基础 ID。
+        self.championIdsByName = {}
+        for item in champions:
+            championId = item.get("id")
+            if championId is None:
+                continue
+            for key in (item.get("name"), item.get("description")):
+                if not key:
+                    continue
+                current = self.championIdsByName.get(key)
+                if current is None or championId < current:
+                    self.championIdsByName[key] = championId
+
         self.champions = {item: {"skins": {}} for item in self.champs.values()}
         self.queues = {
             item["id"]: {"mapId": item["mapId"], "name": item["name"]}
@@ -2098,7 +2113,7 @@ class JsonManager:
         return self.champions[championName]["skins"][skinName]["skinId"]
 
     def getChampionIdByName(self, championName) -> int:
-        return self.champions[championName]["id"]
+        return self.championIdsByName[championName]
 
     def getChampionNameById(self, championId) -> Optional[str]:
         for cid in self.champs.keys():
