@@ -26,6 +26,7 @@ from app.lol.connector import connector
 from app.lol.opgg import opgg
 from app.lol.static_data import safeGetAugmentIcon, safeGetAugmentName
 from app.lol.augment_recommender import augmentRecommender
+from app.view.opgg_build_interface import ChampionItemWidget
 
 TAG = "HextechAssist"
 
@@ -64,6 +65,12 @@ class HextechAssistInterface(QFrame):
         self.championIcon = RoundedLabel(borderWidth=0, radius=3.0)
         self.championIcon.setFixedSize(32, 32)
         self.championNameLabel = QLabel(self.tr("未选择英雄"))
+
+        # 当前英雄的海克斯大乱斗专用出装
+        self.itemSectionLabel = QLabel(self.tr("海克斯出装"))
+        self.itemSectionLabel.setObjectName("sectionLabel")
+        self.itemSectionLabel.setVisible(False)
+        self.championItems = ChampionItemWidget()
 
         # 已选强化区
         self.selectedHeader = QHBoxLayout()
@@ -134,6 +141,9 @@ class HextechAssistInterface(QFrame):
         # 组装
         self.scrollLayout.addWidget(self.championBar)
         self.scrollLayout.addSpacing(8)
+        self.scrollLayout.addWidget(self.itemSectionLabel)
+        self.scrollLayout.addWidget(self.championItems)
+        self.scrollLayout.addSpacing(12)
         self.scrollLayout.addLayout(self.selectedHeader)
         self.scrollLayout.addWidget(self.selectedRow)
         self.scrollLayout.addSpacing(12)
@@ -191,6 +201,12 @@ class HextechAssistInterface(QFrame):
             build = await opgg.getChampionBuild(
                 region='global', mode='aram_mayhem',
                 championId=championId, position='none', tier='all')
+            items = build['data'].get('items') or {}
+            self.championItems.updateWidget(items)
+            self.itemSectionLabel.setVisible(any((
+                items.get('startItems'), items.get('boots'),
+                items.get('coreItems'), items.get('lastItems'),
+            )))
             self.allAugments = build['data'].get('augments') or []
             if not self.allAugments:
                 self.statusLabel.setText(self.tr("无强化数据"))
