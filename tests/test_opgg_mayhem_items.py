@@ -44,11 +44,14 @@ def test_parse_mayhem_items_normalizes_rsc_stats():
 
     assert parsed['coreItems'][0] == {
         'icons': ['icon-3078', 'icon-6333'],
+        'itemIds': [3078, 6333],
+        'itemNames': ['', ''],
         'play': 10,
         'win': 6,
         'pickRate': 0.5,
     }
     assert parsed['lastItems'] == ['icon-3078', 'icon-6333']
+    assert parsed['lastItemEntries'][0]['itemIds'] == [3078]
 
 
 def test_mayhem_build_does_not_use_regular_aram_items():

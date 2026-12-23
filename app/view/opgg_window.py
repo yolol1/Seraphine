@@ -301,7 +301,8 @@ class OpggWindow(OpggWindowBase):
 
         if widget in [self.waitingInterface, self.homeInterface]:
             self.setComboBoxesEnabled(False)
-        elif widget in [self.buildInterface, self.errorInterface]:
+        elif widget in [self.buildInterface, self.hextechAssistInterface,
+                        self.errorInterface]:
             self.searchButton.setEnabled(False)
 
         if widget is self.tierInterface \
@@ -361,15 +362,26 @@ class OpggWindow(OpggWindowBase):
 
         # 上方 Combo box 改变的时候，相当于从自己跳转到自己
         current = self.stackedWidget.currentWidget()
+        target = current
+        mode = self.modeComboBox.currentData()
+        if current is self.buildInterface and mode == 'aram_mayhem':
+            target = self.hextechAssistInterface
+        elif current is self.hextechAssistInterface and mode != 'aram_mayhem':
+            target = self.buildInterface
 
         self.setAutoRefreshEnabled(False)
-        await self.updateAndSwitchTo(current, current)
+        await self.updateAndSwitchTo(current, target)
 
     @asyncSlot(int, str, str)
     async def __toChampionBuildInterface(self, championId, mode, pos):
+        target = self.hextechAssistInterface \
+            if self.modeComboBox.currentData() == 'aram_mayhem' \
+            and not mode else self.buildInterface
         if championId == self.buildInterface.getCurrentChampionId() and \
                 (mode == "" or mode == self.modeComboBox.currentData()):
-            self.setCurrentInterface(self.buildInterface)
+            self.setCurrentInterface(target)
+            if target is self.hextechAssistInterface:
+                await self.__updateHextechAssist()
             return
 
         self.setAutoRefreshEnabled(False)
@@ -381,8 +393,11 @@ class OpggWindow(OpggWindowBase):
         if pos:
             self.__setComboBoxCurrentData(self.positionComboBox, pos)
 
+        target = self.hextechAssistInterface \
+            if self.modeComboBox.currentData() == 'aram_mayhem' \
+            else self.buildInterface
         current = self.stackedWidget.currentWidget()
-        await self.updateAndSwitchTo(current, self.buildInterface)
+        await self.updateAndSwitchTo(current, target)
 
     async def updateAndSwitchTo(self, current, to):
         """
@@ -541,7 +556,11 @@ class OpggWindow(OpggWindowBase):
         championId = self.buildInterface.getCurrentChampionId()
         if not championId or championId <= 0:
             return
-        await self.hextechAssistInterface.updateForChampion(championId)
+        await self.hextechAssistInterface.updateForChampion(
+            championId,
+            region=self.regionComboBox.currentData(),
+            tier=self.tierComboBox.currentData(),
+        )
 
     def showHextechAssist(self, championId):
         """供外部调用: 切到海克斯辅助页并加载指定英雄数据.
@@ -557,7 +576,11 @@ class OpggWindow(OpggWindowBase):
         self.setCurrentInterface(self.hextechAssistInterface)
         import asyncio
         asyncio.ensure_future(
-            self.hextechAssistInterface.updateForChampion(championId))
+            self.hextechAssistInterface.updateForChampion(
+                championId,
+                region=self.regionComboBox.currentData(),
+                tier=self.tierComboBox.currentData(),
+            ))
 
     async def initWindow(self):
         self.__onFilterTextChanged(1)

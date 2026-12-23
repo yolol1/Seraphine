@@ -1,34 +1,113 @@
-HextechAssistInterface {
-    border: none;
-    background-color: transparent;
-}
-
-#scrollArea {
-    border: none;
-    background-color: transparent;
-}
-
+HextechAssistInterface,
+#scrollArea,
 #scrollWidget {
+    border: none;
     background-color: transparent;
 }
 
-#sectionLabel {
-    font: bold 13px 'Microsoft YaHei', 'Segoe UI';
-    color: black;
+#mayhemHeroCard {
+    border: 1px solid rgba(28, 48, 72, 0.14);
+    border-radius: 9px;
+    background-color: rgba(244, 247, 251, 0.96);
 }
 
-#statusLabel {
-    font: 12px 'Segoe UI', 'Microsoft YaHei';
-    color: rgb(149, 149, 149);
+#mayhemCard {
+    border: 1px solid rgba(28, 48, 72, 0.12);
+    border-radius: 9px;
+    background-color: rgba(255, 255, 255, 0.96);
 }
 
-RecommendedAugmentBar {
-    border: 1px solid rgba(0, 0, 0, 0.095);
+#mayhemHeroName { font: bold 18px 'Microsoft YaHei', 'Segoe UI'; color: #172331; }
+#mayhemHeroSubtitle { font: 11px 'Microsoft YaHei', 'Segoe UI'; color: #6f7c89; }
+#mayhemMetricValue { font: bold 15px 'Segoe UI', 'Microsoft YaHei'; color: #1c5f96; }
+#mayhemMetricLabel { font: 10px 'Microsoft YaHei', 'Segoe UI'; color: #7a8793; }
+#mayhemCardTitle { font: bold 14px 'Microsoft YaHei', 'Segoe UI'; color: #172331; }
+
+#mayhemCardMeta,
+#mayhemItemMeta,
+#augmentReason {
+    font: 10px 'Microsoft YaHei', 'Segoe UI';
+    color: #7a8793;
+}
+
+#mayhemSubTitle { font: bold 11px 'Microsoft YaHei', 'Segoe UI'; color: #415160; }
+
+#mayhemGroup {
+    border: none;
+    border-radius: 6px;
+    background-color: rgba(51, 78, 106, 0.045);
+}
+
+#mayhemOptionRow {
+    border: none;
     border-radius: 5px;
-    background-color: rgba(0, 0, 0, 0.022);
+    background-color: rgba(255, 255, 255, 0.58);
 }
 
-RecommendedAugmentBar:hover {
-    background-color: rgba(0, 0, 0, 0.05);
-    border: 1px solid rgba(0, 0, 0, 0.15);
+#mayhemOptionStat,
+#mayhemItemName,
+#augmentName {
+    font: 11px 'Microsoft YaHei', 'Segoe UI';
+    color: #263746;
 }
+
+#mayhemSampleBadge {
+    border-radius: 7px;
+    padding: 1px 5px;
+    font: 9px 'Microsoft YaHei', 'Segoe UI';
+    color: #9a6414;
+    background-color: rgba(230, 164, 55, 0.16);
+}
+
+#mayhemArrow { font: bold 14px 'Segoe UI'; color: #8a98a6; }
+
+#mayhemItemTile {
+    border: 1px solid rgba(28, 48, 72, 0.09);
+    border-radius: 6px;
+    background-color: rgba(245, 247, 250, 0.85);
+}
+
+#mayhemEmptyState,
+#mayhemEmptyInline,
+#statusLabel {
+    font: 11px 'Microsoft YaHei', 'Segoe UI';
+    color: #7d8995;
+}
+
+#sectionLabel { font: bold 12px 'Microsoft YaHei', 'Segoe UI'; color: #263746; }
+
+QPushButton#mayhemTierTab {
+    min-height: 26px;
+    padding: 0 12px;
+    border: 1px solid rgba(28, 48, 72, 0.13);
+    border-radius: 13px;
+    font: 11px 'Microsoft YaHei', 'Segoe UI';
+    color: #516271;
+    background-color: rgba(235, 239, 244, 0.72);
+}
+
+QPushButton#mayhemTierTab:hover { background-color: rgba(220, 228, 237, 0.96); }
+
+QPushButton#mayhemTierTab:checked { border-color: #3478b5; color: white; background-color: #3478b5; }
+QPushButton#mayhemTierTab[tier="silver"]:checked { border-color: #71808d; background-color: #71808d; }
+QPushButton#mayhemTierTab[tier="gold"]:checked { border-color: #b57a12; background-color: #b57a12; }
+QPushButton#mayhemTierTab[tier="prismatic"]:checked { border-color: #8a42bf; background-color: #8a42bf; }
+
+#recommendedAugmentBar {
+    border: 1px solid rgba(28, 48, 72, 0.10);
+    border-radius: 6px;
+    background-color: rgba(246, 248, 251, 0.82);
+}
+
+#recommendedAugmentBar:hover {
+    border-color: rgba(52, 120, 181, 0.35);
+    background-color: rgba(236, 243, 250, 0.96);
+}
+
+#recommendedAugmentBar[selected="true"] {
+    border: 2px solid #2f9a57;
+    background-color: rgba(47, 154, 87, 0.10);
+}
+
+#augmentRank { font: bold 11px 'Segoe UI'; color: #70808e; }
+#augmentMetric { font: 10px 'Microsoft YaHei', 'Segoe UI'; color: #5c6d7c; }

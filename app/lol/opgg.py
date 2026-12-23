@@ -852,6 +852,23 @@ class OpggDataParser:
     async def parseMayhemItems(data) -> dict:
         data = data or {}
 
+        def _item_names(entry):
+            names = {}
+
+            def add(item):
+                if isinstance(item, dict) and item.get('id') is not None:
+                    names[item['id']] = item.get('name') or ''
+
+            add(entry.get('metaItem'))
+            for item in (entry.get('metaBuildItems') or []):
+                add(item)
+            for wrapped in (entry.get('metaStarterItems') or []):
+                if isinstance(wrapped, list) and wrapped:
+                    add(wrapped[0])
+                else:
+                    add(wrapped)
+            return names
+
         async def _parse_group(key, limit):
             result = []
             for entry in (data.get(key) or [])[:limit]:
@@ -865,27 +882,38 @@ class OpggDataParser:
 
                 win_rate = float(entry.get('win_rate') or 0) / 100
                 pick_rate = float(entry.get('pick_rate') or 0) / 100
+                names = _item_names(entry)
                 result.append({
                     'icons': [await safeGetItemIcon(item_id) for item_id in ids],
+                    'itemIds': ids,
+                    'itemNames': [names.get(item_id, '') for item_id in ids],
                     'play': play,
                     'win': round(play * win_rate),
                     'pickRate': pick_rate,
                 })
             return result
 
-        last_items = []
-        for entry in (data.get('items') or [])[:16]:
-            if not isinstance(entry, dict):
-                continue
-            ids = entry.get('ids') or []
-            if ids and ids[0] is not None:
-                last_items.append(await safeGetItemIcon(ids[0]))
+        common_items = await _parse_group('items', 16)
+        last_entries = [
+            {
+                'itemIds': entry['itemIds'][:1],
+                'itemNames': entry['itemNames'][:1],
+                'icon': entry['icons'][0],
+                'play': entry['play'],
+                'win': entry['win'],
+                'pickRate': entry['pickRate'],
+            }
+            for entry in common_items
+            if entry.get('icons')
+        ]
+        last_items = [entry['icon'] for entry in last_entries]
 
         return {
             'boots': await _parse_group('boots', 3),
             'startItems': await _parse_group('starter', 3),
             'coreItems': await _parse_group('core', 5),
             'lastItems': last_items,
+            'lastItemEntries': last_entries,
         }
 
     @staticmethod
