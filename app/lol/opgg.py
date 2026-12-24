@@ -2,6 +2,7 @@ import os
 import json
 import time
 import hashlib
+import asyncio
 from typing import Optional
 
 import aiohttp
@@ -37,10 +38,23 @@ def _resolveMode(mode: str) -> str:
     return _MODE_ALIAS.get(mode, mode)
 
 
+def _normalizeChampionId(championId):
+    """将 600xx 特殊模式重复英雄 ID 归一化为正式基础 ID。"""
+    try:
+        championId = int(championId)
+    except (TypeError, ValueError):
+        return championId
+    if 60000 <= championId < 70000:
+        return championId - 60000
+    return championId
+
+
 class Opgg:
     def __init__(self):
         self.apiSession = None
         self.webSession = None
+        # OP.GG 的 RSC 会话访问强化页后会污染后续 items 响应，出装使用独立会话。
+        self.mayhemItemSession = None
         self._mayhemSlugCache = {}
         self._augmentIconFailedAt = {}
         os.makedirs(_OPGG_AUGMENT_CACHE_DIR, exist_ok=True)
@@ -50,6 +64,8 @@ class Opgg:
             self.apiSession = aiohttp.ClientSession("https://lol-api-champion.op.gg")
         if self.webSession is None or self.webSession.closed:
             self.webSession = aiohttp.ClientSession("https://www.op.gg")
+        if self.mayhemItemSession is None or self.mayhemItemSession.closed:
+            self.mayhemItemSession = aiohttp.ClientSession("https://www.op.gg")
         try:
             await static_data.ensure_loaded()
         except (aiohttp.ClientError, OSError, RuntimeError) as e:
@@ -60,6 +76,8 @@ class Opgg:
             await self.apiSession.close()
         if self.webSession:
             await self.webSession.close()
+        if self.mayhemItemSession:
+            await self.mayhemItemSession.close()
 
     @alru_cache(maxsize=512)
     async def __fetchTierList(self, region, mode, tier) -> dict:
@@ -80,22 +98,41 @@ class Opgg:
 
         return await self.__getApi(url, params)
 
-    @alru_cache(maxsize=512)
-    async def __fetchRsc(self, path) -> Optional[dict]:
+    async def __requestRsc(self, session, path) -> str:
         headers = dict(_RSC_HEADERS)
         headers['Next-Url'] = path
         timeout = aiohttp.ClientTimeout(total=20)
+        async with session.get(path, headers=headers, ssl=False, proxy=None, timeout=timeout) as res:
+            if res.status != 200:
+                body = await res.text()
+                raise ConnectionError(f"OPGG RSC {path} returned {res.status}: {body[:200]}")
+            return await res.text()
+
+    @alru_cache(maxsize=512)
+    async def __fetchRscCached(self, path) -> str:
+        if self.webSession is None or self.webSession.closed:
+            await self.start()
+        return await self.__requestRsc(self.webSession, path)
+
+    async def __fetchRsc(self, path) -> Optional[str]:
         try:
-            async with self.webSession.get(path, headers=headers, ssl=False, proxy=None, timeout=timeout) as res:
-                if res.status != 200:
-                    body = await res.text()
-                    from app.common.logger import logger
-                    logger.warning(f"OPGG RSC {path} returned {res.status}: {body[:200]}", TAG)
-                    return None
-                return await res.text()
+            return await self.__fetchRscCached(path)
         except Exception as e:
             from app.common.logger import logger
             logger.warning(f"OPGG RSC {path} fetch failed: {e}", TAG)
+            return None
+
+    @alru_cache(maxsize=512)
+    async def __fetchMayhemItemRscCached(self, path) -> str:
+        if self.mayhemItemSession is None or self.mayhemItemSession.closed:
+            await self.start()
+        return await self.__requestRsc(self.mayhemItemSession, path)
+
+    async def __fetchMayhemItemRsc(self, path) -> Optional[str]:
+        try:
+            return await self.__fetchMayhemItemRscCached(path)
+        except Exception as e:
+            logger.warning(f"OPGG Mayhem item RSC {path} fetch failed: {e}", TAG)
             return None
 
     @alru_cache(maxsize=256)
@@ -138,7 +175,31 @@ class Opgg:
                         a['desc'] = desc_map[aid]
         return en_augs
 
+    async def __fetchMayhemItems(self, champion_slug) -> Optional[dict]:
+        last_error = None
+        for attempt in range(2):
+            try:
+                return await self.__fetchMayhemItemsCached(champion_slug)
+            except Exception as e:
+                last_error = e
+                if attempt == 0:
+                    await asyncio.sleep(0.3)
+        logger.warning(f"OPGG Mayhem items {champion_slug} fetch failed: {last_error}", TAG)
+        return None
+
+    @alru_cache(maxsize=512)
+    async def __fetchMayhemItemsCached(self, champion_slug) -> dict:
+        path = f'/lol/modes/aram-mayhem/{champion_slug}/items'
+        text = await self.__fetchMayhemItemRsc(path)
+        if not text:
+            raise ConnectionError(f"OPGG RSC {path} unavailable")
+        items = _extractMayhemItemsFromRsc(text)
+        if not items:
+            raise ConnectionError(f"OPGG Mayhem items missing for {champion_slug}")
+        return items
+
     async def __getMayhemChampionSlug(self, championId) -> Optional[str]:
+        championId = _normalizeChampionId(championId)
         if championId in self._mayhemSlugCache:
             return self._mayhemSlugCache[championId]
 
@@ -154,8 +215,22 @@ class Opgg:
 
         return slug
 
-    @alru_cache(maxsize=512)
     async def getChampionBuild(self, region, mode, championId, position, tier) -> dict:
+        championId = _normalizeChampionId(championId)
+        mayhem_items = None
+        if mode == 'aram_mayhem':
+            # 必须先取 items 再取 augments：OP.GG 的 RSC 会话在访问强化页后
+            # 会把同一会话里的 items 请求返回成强化页，导致出装解析为空。
+            mayhem_items = await self.__fetchMayhemItemsForChampion(championId)
+        result = await self.__getChampionBuildCached(
+            region, mode, championId, position, tier)
+        if mode == 'aram_mayhem' and mayhem_items:
+            data = result.get('data') or {}
+            data['items'] = await OpggDataParser.parseMayhemItems(mayhem_items)
+        return result
+
+    @alru_cache(maxsize=512)
+    async def __getChampionBuildCached(self, region, mode, championId, position, tier) -> dict:
         positions = await self.getChampionPositions(region, championId, tier)
         resolved = _resolveMode(mode)
         if position not in positions and resolved == 'ranked':
@@ -173,6 +248,13 @@ class Opgg:
             res = await OpggDataParser.parseOtherChampionBuild(raw, position)
 
         if mode == 'aram_mayhem':
+            # 专用出装不进入长期构建缓存；失败后在公共入口按需重试。
+            res['items'] = {
+                'boots': [],
+                'startItems': [],
+                'coreItems': [],
+                'lastItems': [],
+            }
             augments = await self.__fetchMayhemAugmentsForChampion(championId)
             if augments:
                 res['augments'] = augments
@@ -187,6 +269,12 @@ class Opgg:
             'version': (raw.get('meta') or {}).get('version', 'unknown'),
             'mode': mode,
         }
+
+    async def __fetchMayhemItemsForChampion(self, championId) -> Optional[dict]:
+        slug = await self.__getMayhemChampionSlug(championId)
+        if not slug:
+            return None
+        return await self.__fetchMayhemItems(slug)
 
     async def __fetchMayhemAugmentsForChampion(self, championId) -> Optional[dict]:
         slug = await self.__getMayhemChampionSlug(championId)
@@ -322,6 +410,7 @@ class Opgg:
 
     @alru_cache(maxsize=512)
     async def getChampionPositions(self, region, championId, tier) -> Optional[list]:
+        championId = _normalizeChampionId(championId)
         data = await self.__fetchTierList(region, "ranked", tier)
 
         for item in (data.get('data') or []):
@@ -451,6 +540,40 @@ def _extractAugmentsFromRsc(text):
                 return arr
         idx = pos + 1
     return None
+
+
+def _extractItemSectionFromRsc(text, title):
+    """按 RSC 中的区块标题提取装备数组。"""
+    marker = f'"children":"{title}"'
+    idx = 0
+    while True:
+        found = text.find(marker, idx)
+        if found < 0:
+            return None
+
+        data_at = text.find('"data":[', found + len(marker))
+        if 0 <= data_at - found <= 12000:
+            arr = _extractJsonArrayAt(text, data_at)
+            if arr and isinstance(arr[0], dict) and {
+                    'ids', 'play', 'win_rate', 'pick_rate'}.issubset(arr[0]):
+                return arr
+        idx = found + len(marker)
+
+
+def _extractMayhemItemsFromRsc(text):
+    sections = {
+        'core': 'Core builds',
+        'starter': 'Starter items',
+        'boots': 'Boots',
+        'items': 'Items',
+    }
+    result = {
+        key: _extractItemSectionFromRsc(text, title)
+        for key, title in sections.items()
+    }
+    if not any(result.values()):
+        return None
+    return result
 
 
 def _extractJsonArrayAt(text, pos):
@@ -737,6 +860,74 @@ class OpggDataParser:
                 "weakAgainst": weakAgainst,
             },
             "perks": perks,
+        }
+
+    @staticmethod
+    async def parseMayhemItems(data) -> dict:
+        data = data or {}
+
+        def _item_names(entry):
+            names = {}
+
+            def add(item):
+                if isinstance(item, dict) and item.get('id') is not None:
+                    names[item['id']] = item.get('name') or ''
+
+            add(entry.get('metaItem'))
+            for item in (entry.get('metaBuildItems') or []):
+                add(item)
+            for wrapped in (entry.get('metaStarterItems') or []):
+                if isinstance(wrapped, list) and wrapped:
+                    add(wrapped[0])
+                else:
+                    add(wrapped)
+            return names
+
+        async def _parse_group(key, limit):
+            result = []
+            for entry in (data.get(key) or [])[:limit]:
+                if not isinstance(entry, dict):
+                    continue
+                ids = [item_id for item_id in (entry.get('ids') or [])
+                       if item_id is not None]
+                play = int(entry.get('play') or 0)
+                if not ids or play <= 0:
+                    continue
+
+                win_rate = float(entry.get('win_rate') or 0) / 100
+                pick_rate = float(entry.get('pick_rate') or 0) / 100
+                names = _item_names(entry)
+                result.append({
+                    'icons': [await safeGetItemIcon(item_id) for item_id in ids],
+                    'itemIds': ids,
+                    'itemNames': [names.get(item_id, '') for item_id in ids],
+                    'play': play,
+                    'win': round(play * win_rate),
+                    'pickRate': pick_rate,
+                })
+            return result
+
+        common_items = await _parse_group('items', 16)
+        last_entries = [
+            {
+                'itemIds': entry['itemIds'][:1],
+                'itemNames': entry['itemNames'][:1],
+                'icon': entry['icons'][0],
+                'play': entry['play'],
+                'win': entry['win'],
+                'pickRate': entry['pickRate'],
+            }
+            for entry in common_items
+            if entry.get('icons')
+        ]
+        last_items = [entry['icon'] for entry in last_entries]
+
+        return {
+            'boots': await _parse_group('boots', 3),
+            'startItems': await _parse_group('starter', 3),
+            'coreItems': await _parse_group('core', 5),
+            'lastItems': last_items,
+            'lastItemEntries': last_entries,
         }
 
     @staticmethod

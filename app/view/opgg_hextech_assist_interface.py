@@ -25,7 +25,8 @@ from app.components.champion_icon_widget import RoundedLabel
 from app.lol.connector import connector
 from app.lol.opgg import opgg
 from app.lol.static_data import safeGetAugmentIcon, safeGetAugmentName
-from app.lol.augment_recommender import augmentRecommender
+from app.lol.augment_recommender import TIER_NAMES, augmentRecommender
+from app.view.opgg_mayhem_widgets import MayhemBuildSection, MayhemHeroCard
 
 TAG = "HextechAssist"
 
@@ -42,6 +43,14 @@ _TIER_LABELS = {
 }
 
 
+def _percent(value):
+    try:
+        value = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if value > 1 else value * 100
+
+
 class HextechAssistInterface(QFrame):
     """海克斯辅助页: 已选强化 + 推荐列表"""
 
@@ -52,18 +61,33 @@ class HextechAssistInterface(QFrame):
         self.selectedIds = []
         self.offerIds = []
         self.recommendations = []
+        self.region = 'global'
+        self.tier = 'all'
+        self._loadGeneration = 0
 
         self.vBoxLayout = QVBoxLayout(self)
         self.scrollArea = SmoothScrollArea()
         self.scrollWidget = QWidget()
         self.scrollLayout = QVBoxLayout()
 
-        # 顶部英雄栏
-        self.championBar = QWidget()
-        self.championBarLayout = QHBoxLayout(self.championBar)
-        self.championIcon = RoundedLabel(borderWidth=0, radius=3.0)
-        self.championIcon.setFixedSize(32, 32)
-        self.championNameLabel = QLabel(self.tr("未选择英雄"))
+        self.heroCard = MayhemHeroCard()
+        self.buildSection = MayhemBuildSection()
+
+        # 强化卡片
+        self.augmentCard = QFrame()
+        self.augmentCard.setObjectName('mayhemCard')
+        self.augmentCardLayout = QVBoxLayout(self.augmentCard)
+        self.augmentCardLayout.setContentsMargins(14, 12, 14, 12)
+        self.augmentCardLayout.setSpacing(8)
+
+        self.augmentTitleRow = QHBoxLayout()
+        self.recommendSectionLabel = QLabel(self.tr("海克斯强化"))
+        self.recommendSectionLabel.setObjectName('mayhemCardTitle')
+        self.recommendHintLabel = QLabel(self.tr("点击条目标记已选"))
+        self.recommendHintLabel.setObjectName('mayhemCardMeta')
+        self.augmentTitleRow.addWidget(self.recommendSectionLabel)
+        self.augmentTitleRow.addStretch()
+        self.augmentTitleRow.addWidget(self.recommendHintLabel)
 
         # 已选强化区
         self.selectedHeader = QHBoxLayout()
@@ -81,11 +105,37 @@ class HextechAssistInterface(QFrame):
         self.selectedRowLayout = QHBoxLayout(self.selectedRow)
         self.selectedIconLabels = []
 
-        # 推荐区标题
-        self.recommendSectionLabel = QLabel(self.tr("推荐强化 (点击添加为已选)"))
-        self.recommendSectionLabel.setObjectName("sectionLabel")
         self.recommendListWidget = QWidget()
-        self.recommendListLayout = QVBoxLayout(self.recommendListWidget)
+        self.recommendListLayout = QHBoxLayout(self.recommendListWidget)
+        self.tierItemsLayouts = {}
+        self.tierCountLabels = {}
+        for tier in TIER_NAMES:
+            column = QFrame()
+            column.setObjectName('augmentTierColumn')
+            columnLayout = QVBoxLayout(column)
+            columnLayout.setContentsMargins(8, 8, 8, 8)
+            columnLayout.setSpacing(6)
+
+            titleRow = QHBoxLayout()
+            titleRow.setContentsMargins(0, 0, 0, 0)
+            title = QLabel(_TIER_LABELS[tier])
+            title.setObjectName('augmentTierTitle')
+            title.setProperty('tier', tier)
+            countLabel = QLabel('0')
+            countLabel.setObjectName('augmentTierCount')
+            titleRow.addWidget(title)
+            titleRow.addStretch()
+            titleRow.addWidget(countLabel)
+            columnLayout.addLayout(titleRow)
+
+            itemsLayout = QVBoxLayout()
+            itemsLayout.setContentsMargins(0, 0, 0, 0)
+            itemsLayout.setSpacing(5)
+            columnLayout.addLayout(itemsLayout)
+            columnLayout.addStretch()
+            self.tierItemsLayouts[tier] = itemsLayout
+            self.tierCountLabels[tier] = countLabel
+            self.recommendListLayout.addWidget(column, 1)
 
         # 状态/提示
         self.statusLabel = QLabel("")
@@ -111,14 +161,7 @@ class HextechAssistInterface(QFrame):
         self.scrollWidget.setContentsMargins(0, 0, 0, 0)
         self.vBoxLayout.setContentsMargins(0, 0, 0, 0)
         self.scrollLayout.setContentsMargins(0, 0, 0, 0)
-        self.scrollLayout.setSpacing(4)
-
-        # 英雄栏
-        self.championBarLayout.setContentsMargins(0, 0, 0, 0)
-        self.championBarLayout.setSpacing(8)
-        self.championBarLayout.addWidget(self.championIcon)
-        self.championBarLayout.addWidget(self.championNameLabel)
-        self.championBarLayout.addStretch()
+        self.scrollLayout.setSpacing(10)
 
         # 已选强化行
         self.selectedRowLayout.setContentsMargins(0, 0, 0, 0)
@@ -131,19 +174,22 @@ class HextechAssistInterface(QFrame):
             self.selectedRowLayout.addWidget(label)
         self.selectedRowLayout.addStretch()
 
+        # 强化卡片：标题、已选强化、三档并排推荐
+        self.augmentCardLayout.addLayout(self.augmentTitleRow)
+        self.augmentCardLayout.addLayout(self.selectedHeader)
+        self.augmentCardLayout.addWidget(self.selectedRow)
+        self.augmentCardLayout.addSpacing(2)
+        self.augmentCardLayout.addWidget(self.recommendListWidget)
+        self.augmentCardLayout.addWidget(self.statusLabel)
+
         # 组装
-        self.scrollLayout.addWidget(self.championBar)
-        self.scrollLayout.addSpacing(8)
-        self.scrollLayout.addLayout(self.selectedHeader)
-        self.scrollLayout.addWidget(self.selectedRow)
-        self.scrollLayout.addSpacing(12)
-        self.scrollLayout.addWidget(self.recommendSectionLabel)
-        self.scrollLayout.addWidget(self.recommendListWidget)
-        self.scrollLayout.addWidget(self.statusLabel)
+        self.scrollLayout.addWidget(self.heroCard)
+        self.scrollLayout.addWidget(self.buildSection)
+        self.scrollLayout.addWidget(self.augmentCard)
         self.scrollLayout.addStretch()
 
         self.recommendListLayout.setContentsMargins(0, 0, 0, 0)
-        self.recommendListLayout.setSpacing(4)
+        self.recommendListLayout.setSpacing(8)
 
         bottomBar = QHBoxLayout()
         bottomBar.setContentsMargins(0, 4, 0, 4)
@@ -158,7 +204,8 @@ class HextechAssistInterface(QFrame):
 
     @asyncSlot()
     async def __onRefreshClicked(self):
-        await self.updateForChampion(self.championId)
+        await self.updateForChampion(
+            self.championId, region=self.region, tier=self.tier)
 
     def __onClearSelected(self):
         self.selectedIds = []
@@ -166,40 +213,81 @@ class HextechAssistInterface(QFrame):
         if self.allAugments:
             self.__refreshRecommendations()
 
-    async def updateForChampion(self, championId):
-        """根据英雄拉取 OPGG 强化数据, 初始展示全量推荐."""
+    async def updateForChampion(self, championId, region=None, tier=None):
+        """加载海克斯大乱斗专用出装与强化推荐。"""
         if not championId or championId <= 0:
             return
         self.championId = championId
-        self.statusLabel.setText(self.tr("加载中..."))
+        self._loadGeneration += 1
+        generation = self._loadGeneration
+        if region:
+            self.region = region
+        if tier:
+            self.tier = tier
+        self.allAugments = []
+        self.__clearRecommendList()
+        self.heroCard.setLoading()
+        self.buildSection.showLoading()
+        self.statusLabel.setText(self.tr("正在加载强化数据…"))
 
-        # 更新英雄栏
         try:
             icon_path = await connector.getChampionIcon(championId)
-            if icon_path:
-                self.championIcon.setPicture(icon_path)
             name = connector.manager.getChampionNameById(championId)
-            if name:
-                self.championNameLabel.setText(name)
+            self.heroCard.setIdentity(name=name or '', icon=icon_path or '')
         except (AttributeError, TypeError, KeyError) as e:
             logger.debug(f"hextech champion info load skipped: {e}")
 
-        # 拉取 OPGG 海克斯强化数据
-        try:
-            if not getattr(opgg, 'apiSession', None) or opgg.apiSession.closed:
-                await opgg.start()
-            build = await opgg.getChampionBuild(
-                region='global', mode='aram_mayhem',
-                championId=championId, position='none', tier='all')
-            self.allAugments = build['data'].get('augments') or []
-            if not self.allAugments:
-                self.statusLabel.setText(self.tr("无强化数据"))
+        last_error = None
+        for attempt in range(2):
+            try:
+                if not getattr(opgg, 'apiSession', None) or opgg.apiSession.closed:
+                    await opgg.start()
+                build = await opgg.getChampionBuild(
+                    region=self.region, mode='aram_mayhem',
+                    championId=championId, position='none', tier=self.tier)
+                if generation != self._loadGeneration:
+                    return
+                data = build['data']
+                self.heroCard.updateData(data.get('summary'))
+                self.buildSection.updateData(data.get('items'))
+                self.allAugments = data.get('augments') or []
+                self.__updateTierCounts()
+                if not self.allAugments:
+                    self.__clearRecommendList()
+                    self.statusLabel.setText(
+                        self.tr("OP.GG 暂未提供该英雄的强化数据"))
+                    return
+                self.statusLabel.setText("")
+                self.__refreshRecommendations()
                 return
-            self.statusLabel.setText("")
-            self.__refreshRecommendations()
-        except Exception as e:
-            logger.warning(f"updateForChampion failed: {e}", TAG)
-            self.statusLabel.setText(self.tr("加载失败"))
+            except Exception as e:
+                if generation != self._loadGeneration:
+                    return
+                last_error = e
+                if attempt == 0:
+                    self.statusLabel.setText(self.tr("加载失败，正在自动重试…"))
+                    await asyncio.sleep(0.35)
+
+        logger.warning(f"updateForChampion failed: {last_error}", TAG)
+        self.buildSection.showError()
+        self.statusLabel.setText(self.tr("强化数据加载失败，请点击刷新重试"))
+
+    def showWaitingForChampion(self):
+        """进入海克斯选人页但当前英雄尚未出现时的稳定占位状态。"""
+        self._loadGeneration += 1
+        self.championId = None
+        self.allAugments = []
+        self.selectedIds = []
+        self.offerIds = []
+        self.recommendations = []
+        self.__updateSelectedRow()
+        self.__clearRecommendList()
+        for label in self.tierCountLabels.values():
+            label.setText('0')
+        self.heroCard.setWaiting()
+        self.buildSection.showWaiting()
+        self.statusLabel.setText(self.tr('等待当前英雄出现…'))
+        self.scrollArea.verticalScrollBar().setValue(0)
 
     def updateLiveState(self, liveData):
         """接收实时数据 (已选+offer), 刷新已选区和推荐列表.
@@ -248,37 +336,71 @@ class HextechAssistInterface(QFrame):
             self.tr("已选强化") + f" ({count}/6)")
         self.clearSelectedButton.setVisible(count > 0)
 
+    def __updateTierCounts(self):
+        for index, tier in enumerate(TIER_NAMES):
+            group = self.allAugments[index] if index < len(self.allAugments) else []
+            self.tierCountLabels[tier].setText(str(len(group or [])))
+
+    def __clearRecommendList(self):
+        for layout in self.tierItemsLayouts.values():
+            for i in reversed(range(layout.count())):
+                item = layout.takeAt(i)
+                if item.widget():
+                    item.widget().hide()
+                    item.widget().deleteLater()
+
     def __refreshRecommendations(self):
-        """重算推荐列表并刷新 UI."""
+        """重算三档推荐，并在同一视图内并排展示。"""
         if not self.allAugments:
             return
 
-        self.recommendations = augmentRecommender.recommend(
-            selectedAugIds=self.selectedIds,
-            allAugments=self.allAugments,
-            offerAugIds=self.offerIds or None,
-        )
-        self.__renderRecommendList()
+        grouped = {tier: [] for tier in TIER_NAMES}
+        if self.offerIds:
+            recommendations = augmentRecommender.recommend(
+                selectedAugIds=self.selectedIds,
+                allAugments=self.allAugments,
+                offerAugIds=self.offerIds,
+            )
+            for rec in recommendations:
+                grouped.setdefault(rec.get('tier'), []).append(rec)
+        else:
+            for tier in TIER_NAMES:
+                grouped[tier] = augmentRecommender.recommend(
+                    selectedAugIds=self.selectedIds,
+                    allAugments=self.allAugments,
+                    tierOverride=tier,
+                )
 
-    def __renderRecommendList(self):
+        self.recommendations = [
+            rec for tier in TIER_NAMES for rec in grouped[tier]
+        ]
+        self.__renderRecommendList(grouped)
+
+    def __renderRecommendList(self, grouped):
         """渲染推荐列表 UI."""
-        for i in reversed(range(self.recommendListLayout.count())):
-            item = self.recommendListLayout.itemAt(i)
-            self.recommendListLayout.removeItem(item)
-            if item.widget():
-                item.widget().deleteLater()
-
-        if not self.recommendations:
-            self.statusLabel.setText(self.tr("暂无推荐"))
-            return
-        self.statusLabel.setText("")
-
+        self.__clearRecommendList()
         selected_set = set(self.selectedIds)
-        for idx, rec in enumerate(self.recommendations[:15]):
-            is_selected = rec['aug']['id'] in selected_set
-            bar = RecommendedAugmentBar(idx + 1, rec, is_selected)
-            bar.clicked.connect(self.__onRecommendClicked)
-            self.recommendListLayout.addWidget(bar)
+        rendered = 0
+        for tier in TIER_NAMES:
+            layout = self.tierItemsLayouts[tier]
+            recommendations = grouped.get(tier, [])[:5]
+            if not recommendations:
+                empty = QLabel(
+                    self.tr('本轮没有该档位') if self.offerIds
+                    else self.tr('暂无推荐'))
+                empty.setObjectName('augmentColumnEmpty')
+                empty.setAlignment(Qt.AlignCenter)
+                layout.addWidget(empty)
+                continue
+            for idx, rec in enumerate(recommendations):
+                is_selected = rec['aug']['id'] in selected_set
+                bar = RecommendedAugmentBar(idx + 1, rec, is_selected)
+                bar.clicked.connect(self.__onRecommendClicked)
+                layout.addWidget(bar)
+                rendered += 1
+
+        self.statusLabel.setText(
+            '' if rendered else self.tr('当前没有可用的强化推荐'))
 
     def __onRecommendClicked(self, augId):
         """点击推荐项: 切换已选状态."""
@@ -298,21 +420,14 @@ class HextechAssistInterface(QFrame):
         self.recommendations = []
         for label in self.selectedIconLabels:
             label.setVisible(False)
-        for i in reversed(range(self.recommendListLayout.count())):
-            item = self.recommendListLayout.itemAt(i)
-            self.recommendListLayout.removeItem(item)
-            if item.widget():
-                item.widget().deleteLater()
+        self.__clearRecommendList()
         self.selectedSectionLabel.setText(self.tr("已选强化"))
         self.clearSelectedButton.setVisible(False)
         self.statusLabel.setText("")
 
 
 class RecommendedAugmentBar(QFrame):
-    """推荐强化项: 排名 + 图标 + 名称 + 稀有度 + 评分 + 推荐理由
-
-    可点击切换已选状态。
-    """
+    """紧凑的强化推荐条目，可点击切换已选状态。"""
     clicked = pyqtSignal(int)
 
     def __init__(self, rank: int, rec: dict, isSelected: bool = False,
@@ -320,76 +435,59 @@ class RecommendedAugmentBar(QFrame):
         super().__init__(parent)
         self.augId = rec['aug'].get('id')
         self.isSelected = isSelected
+        self.setObjectName('recommendedAugmentBar')
+        self.setProperty('selected', 'true' if isSelected else 'false')
         aug = rec['aug']
         tier = rec.get('tier', 'silver')
 
-        self.setFixedHeight(42)
+        self.setFixedHeight(54)
         self.setCursor(Qt.PointingHandCursor)
         self.hBoxLayout = QHBoxLayout(self)
-        self.hBoxLayout.setContentsMargins(6, 4, 6, 4)
-        self.hBoxLayout.setSpacing(8)
+        self.hBoxLayout.setContentsMargins(6, 5, 6, 5)
+        self.hBoxLayout.setSpacing(5)
 
-        # 排名
-        self.rankLabel = QLabel(f"#{rank}")
-        self.rankLabel.setFixedWidth(24)
+        self.rankLabel = QLabel(str(rank))
+        self.rankLabel.setObjectName('augmentRank')
+        self.rankLabel.setFixedWidth(16)
         self.rankLabel.setAlignment(Qt.AlignCenter)
-        self.rankLabel.setStyleSheet("font: bold 12px 'Segoe UI';")
 
-        # 图标
         tier_colors = _TIER_COLORS.get(tier, _TIER_COLORS['silver'])
         border_color = tier_colors[0] if not isDarkTheme() else tier_colors[1]
         self.iconLabel = RoundedLabel(borderWidth=2, radius=3.0)
-        self.iconLabel.setFixedSize(32, 32)
+        self.iconLabel.setFixedSize(30, 30)
         self.iconLabel.borderColor = QColor(border_color)
 
-        # 名称+理由
         self.nameLayout = QVBoxLayout()
         self.nameLayout.setContentsMargins(0, 0, 0, 0)
-        self.nameLayout.setSpacing(0)
+        self.nameLayout.setSpacing(1)
         self.nameLabel = QLabel(aug.get('name', ''))
-        self.nameLabel.setStyleSheet("font: 12px 'Segoe UI';")
-        self.reasonLabel = QLabel(rec.get('reason', ''))
-        self.reasonLabel.setStyleSheet(
-            "font: 10px 'Segoe UI'; color: #888;" if not isDarkTheme()
-            else "font: 10px 'Segoe UI'; color: #aaa;")
+        self.nameLabel.setObjectName('augmentName')
+        self.metaLabel = QLabel(
+            self.tr('登场') + f" {_percent(aug.get('pickRate')):.1f}%"
+            + '  ·  ' + self.tr('评级')
+            + f" {float(aug.get('winRate') or 0):.0f}")
+        self.metaLabel.setObjectName('augmentMetric')
         self.nameLayout.addWidget(self.nameLabel)
-        if rec.get('reason'):
-            self.nameLayout.addWidget(self.reasonLabel)
+        self.nameLayout.addWidget(self.metaLabel)
 
-        # 稀有度标签
-        self.tierLabel = QLabel(_TIER_LABELS.get(tier, ''))
-        self.tierLabel.setFixedWidth(36)
-        self.tierLabel.setAlignment(Qt.AlignCenter)
-        self.tierLabel.setStyleSheet(
-            f"color: {border_color}; font: 11px 'Segoe UI';")
-
-        # 评分
-        score = rec.get('score', 0)
-        self.scoreLabel = QLabel(f"{score:.2f}")
-        self.scoreLabel.setFixedWidth(36)
-        self.scoreLabel.setAlignment(Qt.AlignCenter)
-        self.scoreLabel.setStyleSheet("font: bold 11px 'Segoe UI';")
-
-        # tooltip: 强化描述
         desc = aug.get('desc') or aug.get('tooltip') or ''
         if desc:
             import re
             desc = re.sub(r'<[^>]+>', '', desc)
             desc = re.sub(r'\s+', ' ', desc).strip()
             if desc:
-                self.setToolTip(desc[:200])
+                reason = rec.get('reason') or ''
+                tooltip = f'{reason}\n{desc}' if reason else desc
+                self.setToolTip(tooltip[:260])
                 self.installEventFilter(ToolTipFilter(self, 200))
 
         self.__initLayout()
         self.__loadIcon(aug)
-        self.__updateSelectedStyle()
 
     def __initLayout(self):
         self.hBoxLayout.addWidget(self.rankLabel)
         self.hBoxLayout.addWidget(self.iconLabel)
         self.hBoxLayout.addLayout(self.nameLayout, stretch=1)
-        self.hBoxLayout.addWidget(self.tierLabel)
-        self.hBoxLayout.addWidget(self.scoreLabel)
 
     def __loadIcon(self, aug):
         """异步加载强化图标."""
@@ -411,14 +509,6 @@ class RecommendedAugmentBar(QFrame):
             asyncio.ensure_future(_load())
         except RuntimeError:
             pass
-
-    def __updateSelectedStyle(self):
-        if self.isSelected:
-            self.setStyleSheet(
-                "RecommendedAugmentBar { border: 2px solid #4CAF50; "
-                "border-radius: 4px; background-color: rgba(76, 175, 80, 0.12); }")
-        else:
-            self.setStyleSheet("")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:

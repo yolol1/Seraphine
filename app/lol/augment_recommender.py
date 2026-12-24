@@ -91,7 +91,8 @@ class AugmentRecommender:
         self._tagCache = {}  # augId -> set(tags)
 
     def recommend(self, selectedAugIds: list, allAugments: list,
-                  offerAugIds: Optional[list] = None) -> list:
+                  offerAugIds: Optional[list] = None,
+                  tierOverride: Optional[str] = None) -> list:
         """计算推荐列表。
 
         Args:
@@ -115,6 +116,9 @@ class AugmentRecommender:
             if offerAugIds:
                 # 有 offer: 只在 offer 中推荐
                 candidates = self._collectFromOffer(offerAugIds, allAugments)
+            elif tierOverride in TIER_NAMES:
+                # UI 手动浏览指定档位时，允许跨轮次查看推荐。
+                candidates = self._collectByTier(tierOverride, allAugments)
             elif selectedAugIds:
                 # 有已选但无 offer: 推荐当前轮次档位
                 current_tier = self._inferCurrentTier(len(selectedAugIds))

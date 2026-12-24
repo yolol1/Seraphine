@@ -13,3 +13,15 @@ ErrorInterface {
     border-radius: 6px;
     background-color: rgba(245, 245, 245, 0.334);
 }
+
+QPushButton#retryButton {
+    border: 1px solid rgba(0, 0, 0, 0.16);
+    border-radius: 6px;
+    font: bold 13px 'Microsoft YaHei', 'Segoe UI';
+    color: #263746;
+    background-color: rgba(0, 0, 0, 0.045);
+}
+
+QPushButton#retryButton:hover {
+    background-color: rgba(0, 0, 0, 0.085);
+}

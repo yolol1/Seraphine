@@ -1,13 +1,14 @@
 import sys
 import win32api
 import traceback
+import asyncio
 
 from qasync import asyncSlot
 from PyQt5.QtGui import QColor, QPainter, QIcon, QShowEvent
 from PyQt5.QtCore import Qt, pyqtSignal, QSize, QRect, QEvent
 from PyQt5.QtWidgets import (QHBoxLayout, QStackedWidget, QWidget, QLabel,
                              QFrame, QVBoxLayout, QSpacerItem, QSizePolicy,
-                             QApplication)
+                             QApplication, QPushButton)
 
 
 from app.common.icons import Icon
@@ -237,6 +238,7 @@ class OpggWindow(OpggWindowBase):
 
         signalBus.toOpggBuildInterface.connect(
             self.__toChampionBuildInterface)
+        self.errorInterface.retryRequested.connect(self.__onRetryOpgg)
 
     def __refreshToolbarIcons(self):
         color = QColor('#f2f2f2') if isDarkTheme() else QColor('#1a1a1a')
@@ -268,6 +270,25 @@ class OpggWindow(OpggWindowBase):
         if not mode:
             return
         self.__setComboBoxCurrentData(self.modeComboBox, mode)
+
+    def __setModeWithoutRefresh(self, mode: str):
+        self.modeComboBox.blockSignals(True)
+        try:
+            self.__setComboBoxCurrentData(self.modeComboBox, mode)
+        finally:
+            self.modeComboBox.blockSignals(False)
+
+    def prepareForChampionSelect(self, mode: str):
+        """选人阶段当前英雄尚未出现时，提前建立正确的模式与页面状态。"""
+        if mode != 'aram_mayhem':
+            return
+        logger.info(
+            'OPGG prepare mayhem champ select waiting page', TAG)
+        self.__setModeWithoutRefresh(mode)
+        self.positionComboBox.setVisible(False)
+        self.buildInterface.setCurrentChampionId(None)
+        self.hextechAssistInterface.showWaitingForChampion()
+        self.setCurrentInterface(self.hextechAssistInterface)
 
     def __initLayout(self):
         self.filterLayout.addWidget(self.toggleButton)
@@ -301,7 +322,8 @@ class OpggWindow(OpggWindowBase):
 
         if widget in [self.waitingInterface, self.homeInterface]:
             self.setComboBoxesEnabled(False)
-        elif widget in [self.buildInterface, self.errorInterface]:
+        elif widget in [self.buildInterface, self.hextechAssistInterface,
+                        self.errorInterface]:
             self.searchButton.setEnabled(False)
 
         if widget is self.tierInterface \
@@ -361,15 +383,30 @@ class OpggWindow(OpggWindowBase):
 
         # 上方 Combo box 改变的时候，相当于从自己跳转到自己
         current = self.stackedWidget.currentWidget()
+        target = current
+        mode = self.modeComboBox.currentData()
+        if current is self.buildInterface and mode == 'aram_mayhem':
+            target = self.hextechAssistInterface
+        elif current is self.hextechAssistInterface and mode != 'aram_mayhem':
+            target = self.buildInterface
 
         self.setAutoRefreshEnabled(False)
-        await self.updateAndSwitchTo(current, current)
+        await self.updateAndSwitchTo(current, target)
 
     @asyncSlot(int, str, str)
     async def __toChampionBuildInterface(self, championId, mode, pos):
+        target = self.hextechAssistInterface \
+            if self.modeComboBox.currentData() == 'aram_mayhem' \
+            and not mode else self.buildInterface
+        current = self.stackedWidget.currentWidget()
         if championId == self.buildInterface.getCurrentChampionId() and \
                 (mode == "" or mode == self.modeComboBox.currentData()):
-            self.setCurrentInterface(self.buildInterface)
+            if current is self.errorInterface and target is self.buildInterface:
+                await self.updateAndSwitchTo(current, target)
+                return
+            self.setCurrentInterface(target)
+            if target is self.hextechAssistInterface:
+                await self.__updateHextechAssist()
             return
 
         self.setAutoRefreshEnabled(False)
@@ -381,8 +418,10 @@ class OpggWindow(OpggWindowBase):
         if pos:
             self.__setComboBoxCurrentData(self.positionComboBox, pos)
 
-        current = self.stackedWidget.currentWidget()
-        await self.updateAndSwitchTo(current, self.buildInterface)
+        target = self.hextechAssistInterface \
+            if self.modeComboBox.currentData() == 'aram_mayhem' \
+            else self.buildInterface
+        await self.updateAndSwitchTo(current, target)
 
     async def updateAndSwitchTo(self, current, to):
         """
@@ -404,22 +443,37 @@ class OpggWindow(OpggWindowBase):
             to = self.errorInterface.getFromInterface()
 
         try:
-            # 尝试刷新当前的界面
-            await self.__updateInterface(to)
+            last_error = None
+            last_stack = ''
+            for attempt in range(2):
+                try:
+                    # 第一次失败后等待短暂网络恢复，再自动重试一次。
+                    await self.__updateInterface(to)
+                    self.setCurrentInterface(to)
+                    return
+                except Exception as e:
+                    last_error = e
+                    last_stack = traceback.format_exc()
+                    if attempt == 0:
+                        logger.warning(
+                            f'Get OPGG data failed, retrying once: {e}', TAG)
+                        await asyncio.sleep(0.35)
 
-            # 让转圈消失，显示界面
-            self.setCurrentInterface(to)
-        except Exception as e:
-            stack = traceback.format_exc()
-            logger.error(f"Get OPGG data failed, {stack}\n{e}", TAG)
-
-            # 记录一下是想要进入到哪个界面时加载出错了
-            self.errorInterface.setFromInterface(to)
-
-            # 显示出错的界面
-            self.setCurrentInterface(self.errorInterface)
+            if last_error is not None:
+                logger.error(
+                    f"Get OPGG data failed, {last_stack}\n{last_error}", TAG)
+                self.errorInterface.setFromInterface(to)
+                self.setCurrentInterface(self.errorInterface)
         finally:
             self.setAutoRefreshEnabled(True)
+
+    @asyncSlot()
+    async def __onRetryOpgg(self):
+        if self.filterLock:
+            return
+        target = self.errorInterface.getFromInterface()
+        if target is not None:
+            await self.updateAndSwitchTo(self.errorInterface, target)
 
     async def __updateInterface(self, interface: QWidget):
         # HomeInterface 无需拉取数据, 直接返回
@@ -541,7 +595,11 @@ class OpggWindow(OpggWindowBase):
         championId = self.buildInterface.getCurrentChampionId()
         if not championId or championId <= 0:
             return
-        await self.hextechAssistInterface.updateForChampion(championId)
+        await self.hextechAssistInterface.updateForChampion(
+            championId,
+            region=self.regionComboBox.currentData(),
+            tier=self.tierComboBox.currentData(),
+        )
 
     def showHextechAssist(self, championId):
         """供外部调用: 切到海克斯辅助页并加载指定英雄数据.
@@ -553,11 +611,18 @@ class OpggWindow(OpggWindowBase):
             return
         # 同步 buildInterface 的 championId (供 __updateHextechAssist 读取)
         self.buildInterface.setCurrentChampionId(championId)
+        # 自动进入海克斯页时同步筛选器，避免页面写着海克斯、顶部却显示排位/Jungle。
+        self.__setModeWithoutRefresh('aram_mayhem')
+        self.positionComboBox.setVisible(False)
         # 直接切到辅助页, 异步加载数据 (不走转圈流程, 游戏内需即时响应)
         self.setCurrentInterface(self.hextechAssistInterface)
         import asyncio
         asyncio.ensure_future(
-            self.hextechAssistInterface.updateForChampion(championId))
+            self.hextechAssistInterface.updateForChampion(
+                championId,
+                region=self.regionComboBox.currentData(),
+                tier=self.tierComboBox.currentData(),
+            ))
 
     async def initWindow(self):
         self.__onFilterTextChanged(1)
@@ -633,12 +698,17 @@ class WaitingInterface(QFrame):
 
 
 class ErrorInterface(QFrame):
+    retryRequested = pyqtSignal()
+
     def __init__(self, parent: QWidget = None):
         super().__init__(parent)
 
         self.vBoxLayout = QVBoxLayout(self)
         self.title = QLabel(self.tr("Fetch data failed 😭"))
         self.content = QLabel(self.tr("Please wait and try again"))
+        self.retryButton = QPushButton(self.tr("重试"))
+        self.retryButton.setObjectName('retryButton')
+        self.retryButton.setFixedSize(116, 34)
 
         self.fromInterface: QWidget = None
 
@@ -656,11 +726,14 @@ class ErrorInterface(QFrame):
     def __initWidget(self):
         self.title.setObjectName("titleLabel")
         self.content.setObjectName("contentLabel")
+        self.retryButton.clicked.connect(lambda: self.retryRequested.emit())
 
     def __initLayout(self):
         self.vBoxLayout.setAlignment(Qt.AlignCenter)
         self.vBoxLayout.addWidget(self.title, alignment=Qt.AlignCenter)
         self.vBoxLayout.addWidget(self.content, alignment=Qt.AlignCenter)
+        self.vBoxLayout.addSpacing(14)
+        self.vBoxLayout.addWidget(self.retryButton, alignment=Qt.AlignCenter)
 
 
 class HomeInterface(QFrame):

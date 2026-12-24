@@ -315,6 +315,26 @@ class TestChampionList:
     def test_get_champion_id_by_name(self, jm):
         assert jm.getChampionIdByName("Annie") == 1
 
+    def test_duplicate_special_champion_id_uses_base_id(self):
+        champions = [
+            {"id": 36, "name": "祖安狂人", "description": "蒙多医生"},
+            {"id": 60036, "name": "祖安狂人", "description": "蒙多医生"},
+        ]
+        with patch("app.lol.static_data.registerAugmentRarity"):
+            manager = JsonManager(
+                itemData=_make_item_data(),
+                spellData=_make_spell_data(),
+                runeData=_make_rune_data(),
+                queueData=_make_queue_data(),
+                champions=champions,
+                skins={},
+                perks=_make_perks_data(),
+                augments=_make_augments_data(),
+            )
+
+        assert manager.getChampionIdByName("祖安狂人") == 36
+        assert manager.getChampionIdByName("蒙多医生") == 36
+
 
 # ---------------------------------------------------------------------------
 # 皮肤

@@ -54,7 +54,8 @@ from app.lol.tools import (parseAllyGameInfo, parseGameInfoByGameflowSession,
                            getAllyOrderByGameRole, getTeamColor, autoBan, autoPick,
                            autoComplete, autoSwap, autoTrade, ChampionSelection,
                            SERVERS_NAME, SERVERS_SUBSET, showOpggBuild, autoShow,
-                           autoSetSummonerSpell, autoBenchGrab)
+                           autoSetSummonerSpell, autoBenchGrab,
+                           getOpggModeByQueueId, resolveChampionSelectQueueId)
 from app.lol.aram import AramBuff
 from app.lol.champions import ChampionAlias
 from app.lol.opgg import opgg
@@ -1579,26 +1580,33 @@ class MainWindow(FluentWindow):
 
     # 进入英雄选择界面时触发
     async def __onChampionSelectBegin(self):
-        # 冷启动竞态: LCU 已进入选人但 currentSummoner 尚未拿到 (None) 时,
-        # 后续所有解析都需要 summonerId, 直接跳过避免 TypeError 闪退
-        if not self.currentSummoner:
-            logger.warning(
-                "champion select begin but currentSummoner is None, skip", TAG)
-            return
-
         self.championSelection.reset()
         cSession, gSession = await asyncio.gather(connector.getChampSelectSession(),
                                                   connector.getGameflowSession())
 
         try:
-            queueId = gSession['gameData']['queue']['id']
-        except (KeyError, TypeError):
+            queueInfo = gSession['gameData']['queue'] or {}
+            queueId = queueInfo.get('id')
+        except (KeyError, TypeError, AttributeError):
+            queueInfo = {}
             queueId = None
 
         # 防御: 极端情况下 res.json() 返回 null -> session 为 None
         cSession = cSession or {}
 
-        self.championSelection.queueId = queueId
+        self.championSelection.queueId = queueId or None
+        self.championSelection.opggMode = getOpggModeByQueueId(
+            queueId, queueInfo)
+        if not queueId:
+            queueId = await resolveChampionSelectQueueId(
+                self.championSelection)
+        mode = (self.championSelection.opggMode
+                or getOpggModeByQueueId(queueId, queueInfo))
+        logger.info(
+            f'ChampSelect OPGG state: queueId={queueId}, mode={mode}', TAG)
+        if mode == 'aram_mayhem':
+            # 窗口可能刚显示上一局的排位 Tier 页，必须在首帧前替换为海克斯等待态。
+            self.opggWindow.prepareForChampionSelect(mode)
 
         # ponytail: 先设 flag 再 show，避免 setWindowFlags 重建窗口
         if cfg.get(cfg.autoShowOpgg):
@@ -1613,6 +1621,14 @@ class MainWindow(FluentWindow):
             self.hextechWindow.setBenchMode(
                 True, expand=bool(cfg.get(cfg.autoShowHextechWindow)))
             signalBus.hextechSessionUpdated.emit(cSession)
+
+        # OPGG 模式和等待页不依赖 currentSummoner，必须先完成；后续战绩/队友
+        # 解析才需要 summonerId，冷启动时只跳过那部分。
+        if not self.currentSummoner:
+            logger.warning(
+                "champion select begin but currentSummoner is None, "
+                "OPGG state prepared; skip summoner parsing", TAG)
+            return
 
         currentSummonerId = self.currentSummoner['summonerId']
         info = await parseAllyGameInfo(cSession, currentSummonerId, queueId, useSGP=True)
@@ -2250,6 +2266,7 @@ class MainWindow(FluentWindow):
 
         championId = 0
         queueId = 0
+        queueInfo = {}
 
         if status == 'ChampSelect':
             try:
@@ -2269,23 +2286,26 @@ class MainWindow(FluentWindow):
             # 选人会话本身不含 queueId, 通过 gameflow 获取
             try:
                 gf = await connector.getGameflowSession()
-                queueId = gf.get('gameData', {}).get(
-                    'queue', {}).get('id', 0) if gf else 0
+                queueInfo = ((gf or {}).get('gameData', {})
+                             .get('queue', {}) or {})
+                queueId = queueInfo.get('id', 0)
             except Exception:
                 queueId = 0
+                queueInfo = {}
         elif status == 'InProgress':
             # 游戏中: 从 gameflow 获取 queueId
             try:
                 session = await connector.getGameflowSession()
                 data = session.get('gameData', {}) if session else {}
-                queueId = data.get('queue', {}).get('id', 0)
+                queueInfo = data.get('queue', {}) or {}
+                queueId = queueInfo.get('id', 0)
             except Exception as e:
                 logger.warning(
                     f"Auto sync OPGG: getGameflowSession failed: {e}", TAG)
             # 游戏中: 从 Live Client API 获取当前英雄
             championId = await self.__getChampionIdFromLiveClient()
 
-        mode = self.__queueIdToOpggMode(queueId, status)
+        mode = self.__queueIdToOpggMode(queueId, status, queueInfo)
         logger.info(
             f"Auto sync OPGG: championId={championId}, queueId={queueId}, mode={mode}", TAG)
 
@@ -2297,6 +2317,15 @@ class MainWindow(FluentWindow):
                 and cfg.get(cfg.enableHextechAssist):
             if championId and championId > 0:
                 self.opggWindow.showHextechAssist(championId)
+            return
+
+        # 海克斯选人: 英雄尚未出现时也立即建立专用等待页，禁止保留旧排位页面。
+        if mode == 'aram_mayhem' and status == 'ChampSelect':
+            if championId and championId > 0:
+                signalBus.toOpggBuildInterface.emit(
+                    championId, mode, '')
+            else:
+                self.opggWindow.prepareForChampionSelect(mode)
             return
 
         if championId and championId > 0:
@@ -2336,20 +2365,11 @@ class MainWindow(FluentWindow):
                 f"Auto sync OPGG: Live Client API failed: {e}", TAG)
         return 0
 
-    def __queueIdToOpggMode(self, queueId, status):
+    def __queueIdToOpggMode(self, queueId, status, queueInfo=None):
         """queueId -> OPGG mode 字符串"""
-        if queueId == 450:
-            return 'aram'
-        if queueId == 2400:
-            return 'aram_mayhem'
-        if queueId in (1700, 1710):
-            return 'arena'
-        if queueId == 1300:
-            return 'nexus_blitz'
-        if queueId in (900, 1900):
-            return 'urf'
-        # 排位/其他
-        return 'ranked' if status in ('ChampSelect', 'InProgress') else ""
+        if status not in ('ChampSelect', 'InProgress'):
+            return ''
+        return getOpggModeByQueueId(queueId, queueInfo)
 
     @asyncSlot()
     async def showHextechWindow(self):
