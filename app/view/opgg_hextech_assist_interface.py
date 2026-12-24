@@ -272,6 +272,23 @@ class HextechAssistInterface(QFrame):
         self.buildSection.showError()
         self.statusLabel.setText(self.tr("强化数据加载失败，请点击刷新重试"))
 
+    def showWaitingForChampion(self):
+        """进入海克斯选人页但当前英雄尚未出现时的稳定占位状态。"""
+        self._loadGeneration += 1
+        self.championId = None
+        self.allAugments = []
+        self.selectedIds = []
+        self.offerIds = []
+        self.recommendations = []
+        self.__updateSelectedRow()
+        self.__clearRecommendList()
+        for label in self.tierCountLabels.values():
+            label.setText('0')
+        self.heroCard.setWaiting()
+        self.buildSection.showWaiting()
+        self.statusLabel.setText(self.tr('等待当前英雄出现…'))
+        self.scrollArea.verticalScrollBar().setValue(0)
+
     def updateLiveState(self, liveData):
         """接收实时数据 (已选+offer), 刷新已选区和推荐列表.
 

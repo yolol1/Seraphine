@@ -105,6 +105,13 @@ class MayhemHeroCard(QFrame):
         self.winRateValue.setText('--')
         self.pickRateValue.setText('--')
 
+    def setWaiting(self):
+        self.icon.setPicture('')
+        self.nameLabel.setText(self.tr('等待当前英雄'))
+        self.subtitleLabel.setText(self.tr('海克斯大乱斗选人'))
+        self.winRateValue.setText('--')
+        self.pickRateValue.setText('--')
+
     def updateData(self, summary):
         summary = summary or {}
         self.setIdentity(
@@ -271,6 +278,11 @@ class MayhemBuildSection(QFrame):
         _clearLayout(self.contentLayout)
         self._header(self.tr('推荐出装'), 'OP.GG')
         self._message(self.tr('正在加载海克斯专用出装…'))
+
+    def showWaiting(self):
+        _clearLayout(self.contentLayout)
+        self._header(self.tr('推荐出装'), 'OP.GG')
+        self._message(self.tr('等待当前英雄出现…'))
 
     def showError(self, text=''):
         _clearLayout(self.contentLayout)

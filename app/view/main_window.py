@@ -1603,6 +1603,10 @@ class MainWindow(FluentWindow):
         if not queueId:
             queueId = await resolveChampionSelectQueueId(
                 self.championSelection)
+        mode = getOpggModeByQueueId(queueId)
+        if mode == 'aram_mayhem':
+            # 窗口可能刚显示上一局的排位 Tier 页，必须在首帧前替换为海克斯等待态。
+            self.opggWindow.prepareForChampionSelect(mode)
 
         # ponytail: 先设 flag 再 show，避免 setWindowFlags 重建窗口
         if cfg.get(cfg.autoShowOpgg):

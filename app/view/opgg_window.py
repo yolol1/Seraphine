@@ -271,6 +271,23 @@ class OpggWindow(OpggWindowBase):
             return
         self.__setComboBoxCurrentData(self.modeComboBox, mode)
 
+    def __setModeWithoutRefresh(self, mode: str):
+        self.modeComboBox.blockSignals(True)
+        try:
+            self.__setComboBoxCurrentData(self.modeComboBox, mode)
+        finally:
+            self.modeComboBox.blockSignals(False)
+
+    def prepareForChampionSelect(self, mode: str):
+        """选人阶段当前英雄尚未出现时，提前建立正确的模式与页面状态。"""
+        if mode != 'aram_mayhem':
+            return
+        self.__setModeWithoutRefresh(mode)
+        self.positionComboBox.setVisible(False)
+        self.buildInterface.setCurrentChampionId(None)
+        self.hextechAssistInterface.showWaitingForChampion()
+        self.setCurrentInterface(self.hextechAssistInterface)
+
     def __initLayout(self):
         self.filterLayout.addWidget(self.toggleButton)
         self.filterLayout.addWidget(self.searchButton)
@@ -593,11 +610,7 @@ class OpggWindow(OpggWindowBase):
         # 同步 buildInterface 的 championId (供 __updateHextechAssist 读取)
         self.buildInterface.setCurrentChampionId(championId)
         # 自动进入海克斯页时同步筛选器，避免页面写着海克斯、顶部却显示排位/Jungle。
-        self.modeComboBox.blockSignals(True)
-        try:
-            self.__setComboBoxCurrentData(self.modeComboBox, 'aram_mayhem')
-        finally:
-            self.modeComboBox.blockSignals(False)
+        self.__setModeWithoutRefresh('aram_mayhem')
         self.positionComboBox.setVisible(False)
         # 直接切到辅助页, 异步加载数据 (不走转圈流程, 游戏内需即时响应)
         self.setCurrentInterface(self.hextechAssistInterface)
