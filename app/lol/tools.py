@@ -1813,6 +1813,53 @@ async def autoTrade(data, selection):
     return False
 
 
+_OPGG_MODE_BY_QUEUE_ID = {
+    450: 'aram',
+    720: 'aram',
+    2400: 'aram_mayhem',
+    1700: 'arena',
+    1710: 'arena',
+    1300: 'nexus_blitz',
+    900: 'urf',
+    1900: 'urf',
+    400: 'ranked',
+    420: 'ranked',
+    430: 'ranked',
+    440: 'ranked',
+    490: 'ranked',
+    700: 'ranked',
+    830: 'ranked',
+    840: 'ranked',
+    850: 'ranked',
+}
+
+
+def getOpggModeByQueueId(queueId) -> str:
+    """将已知队列映射为 OP.GG 模式；未知队列返回空串，禁止猜成排位。"""
+    try:
+        return _OPGG_MODE_BY_QUEUE_ID.get(int(queueId), '')
+    except (TypeError, ValueError):
+        return ''
+
+
+async def resolveChampionSelectQueueId(selection, retries=3, delay=0.15):
+    """在选人初始化竞态下补查 gameflow 队列，确定后写回 selection。"""
+    if selection.queueId:
+        return selection.queueId
+    for attempt in range(retries):
+        try:
+            session = await connector.getGameflowSession() or {}
+            queueId = ((session.get('gameData') or {}).get('queue') or {}).get('id')
+            if queueId:
+                selection.queueId = int(queueId)
+                return selection.queueId
+        except Exception as e:
+            logger.debug(f'resolve champion select queue failed: {e}', 'showOpggBuild')
+        if attempt < retries - 1:
+            await asyncio.sleep(delay * (attempt + 1))
+    return None
+
+
 async def showOpggBuild(data, selection: ChampionSelection):
     cellId = data['localPlayerCellId']
 
@@ -1853,26 +1900,12 @@ async def showOpggBuild(data, selection: ChampionSelection):
     if championId == 0:
         return False
 
-    if selection.queueId is None:
-        if data.get('benchEnabled'):
-            mode = "aram"
-        elif len(data['myTeam']) == 2:
-            mode = 'arena'
-        else:
-            mode = ""
-    else:
-        if selection.queueId == 450:
-            mode = 'aram'
-        elif selection.queueId == 2400:
-            mode = 'aram_mayhem'
-        elif selection.queueId in (1700, 1710):
-            mode = 'arena'
-        elif selection.queueId == 1300:
-            mode = 'nexus_blitz'
-        elif selection.queueId in (900, 1900):
-            mode = 'urf'
-        else:
-            mode = 'ranked'
+    if not selection.queueId:
+        await resolveChampionSelectQueueId(selection)
+    mode = getOpggModeByQueueId(selection.queueId)
+    if not mode:
+        # 队列尚未就绪时保留 opggShowChampionId，让下一帧继续尝试。
+        return False
 
     selection.opggShowChampionId = championId
     signalBus.toOpggBuildInterface.emit(championId, mode, position)

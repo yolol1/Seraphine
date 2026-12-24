@@ -63,6 +63,7 @@ class HextechAssistInterface(QFrame):
         self.recommendations = []
         self.region = 'global'
         self.tier = 'all'
+        self._loadGeneration = 0
 
         self.vBoxLayout = QVBoxLayout(self)
         self.scrollArea = SmoothScrollArea()
@@ -217,6 +218,8 @@ class HextechAssistInterface(QFrame):
         if not championId or championId <= 0:
             return
         self.championId = championId
+        self._loadGeneration += 1
+        generation = self._loadGeneration
         if region:
             self.region = region
         if tier:
@@ -234,28 +237,40 @@ class HextechAssistInterface(QFrame):
         except (AttributeError, TypeError, KeyError) as e:
             logger.debug(f"hextech champion info load skipped: {e}")
 
-        try:
-            if not getattr(opgg, 'apiSession', None) or opgg.apiSession.closed:
-                await opgg.start()
-            build = await opgg.getChampionBuild(
-                region=self.region, mode='aram_mayhem',
-                championId=championId, position='none', tier=self.tier)
-            data = build['data']
-            self.heroCard.updateData(data.get('summary'))
-            self.buildSection.updateData(data.get('items'))
-            self.allAugments = data.get('augments') or []
-            self.__updateTierCounts()
-            if not self.allAugments:
-                self.__clearRecommendList()
-                self.statusLabel.setText(
-                    self.tr("OP.GG 暂未提供该英雄的强化数据"))
+        last_error = None
+        for attempt in range(2):
+            try:
+                if not getattr(opgg, 'apiSession', None) or opgg.apiSession.closed:
+                    await opgg.start()
+                build = await opgg.getChampionBuild(
+                    region=self.region, mode='aram_mayhem',
+                    championId=championId, position='none', tier=self.tier)
+                if generation != self._loadGeneration:
+                    return
+                data = build['data']
+                self.heroCard.updateData(data.get('summary'))
+                self.buildSection.updateData(data.get('items'))
+                self.allAugments = data.get('augments') or []
+                self.__updateTierCounts()
+                if not self.allAugments:
+                    self.__clearRecommendList()
+                    self.statusLabel.setText(
+                        self.tr("OP.GG 暂未提供该英雄的强化数据"))
+                    return
+                self.statusLabel.setText("")
+                self.__refreshRecommendations()
                 return
-            self.statusLabel.setText("")
-            self.__refreshRecommendations()
-        except Exception as e:
-            logger.warning(f"updateForChampion failed: {e}", TAG)
-            self.buildSection.showError()
-            self.statusLabel.setText(self.tr("强化数据加载失败，请点击刷新重试"))
+            except Exception as e:
+                if generation != self._loadGeneration:
+                    return
+                last_error = e
+                if attempt == 0:
+                    self.statusLabel.setText(self.tr("加载失败，正在自动重试…"))
+                    await asyncio.sleep(0.35)
+
+        logger.warning(f"updateForChampion failed: {last_error}", TAG)
+        self.buildSection.showError()
+        self.statusLabel.setText(self.tr("强化数据加载失败，请点击刷新重试"))
 
     def updateLiveState(self, liveData):
         """接收实时数据 (已选+offer), 刷新已选区和推荐列表.

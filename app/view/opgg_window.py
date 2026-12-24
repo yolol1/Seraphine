@@ -1,13 +1,14 @@
 import sys
 import win32api
 import traceback
+import asyncio
 
 from qasync import asyncSlot
 from PyQt5.QtGui import QColor, QPainter, QIcon, QShowEvent
 from PyQt5.QtCore import Qt, pyqtSignal, QSize, QRect, QEvent
 from PyQt5.QtWidgets import (QHBoxLayout, QStackedWidget, QWidget, QLabel,
                              QFrame, QVBoxLayout, QSpacerItem, QSizePolicy,
-                             QApplication)
+                             QApplication, QPushButton)
 
 
 from app.common.icons import Icon
@@ -237,6 +238,7 @@ class OpggWindow(OpggWindowBase):
 
         signalBus.toOpggBuildInterface.connect(
             self.__toChampionBuildInterface)
+        self.errorInterface.retryRequested.connect(self.__onRetryOpgg)
 
     def __refreshToolbarIcons(self):
         color = QColor('#f2f2f2') if isDarkTheme() else QColor('#1a1a1a')
@@ -377,8 +379,12 @@ class OpggWindow(OpggWindowBase):
         target = self.hextechAssistInterface \
             if self.modeComboBox.currentData() == 'aram_mayhem' \
             and not mode else self.buildInterface
+        current = self.stackedWidget.currentWidget()
         if championId == self.buildInterface.getCurrentChampionId() and \
                 (mode == "" or mode == self.modeComboBox.currentData()):
+            if current is self.errorInterface and target is self.buildInterface:
+                await self.updateAndSwitchTo(current, target)
+                return
             self.setCurrentInterface(target)
             if target is self.hextechAssistInterface:
                 await self.__updateHextechAssist()
@@ -396,7 +402,6 @@ class OpggWindow(OpggWindowBase):
         target = self.hextechAssistInterface \
             if self.modeComboBox.currentData() == 'aram_mayhem' \
             else self.buildInterface
-        current = self.stackedWidget.currentWidget()
         await self.updateAndSwitchTo(current, target)
 
     async def updateAndSwitchTo(self, current, to):
@@ -419,22 +424,37 @@ class OpggWindow(OpggWindowBase):
             to = self.errorInterface.getFromInterface()
 
         try:
-            # 尝试刷新当前的界面
-            await self.__updateInterface(to)
+            last_error = None
+            last_stack = ''
+            for attempt in range(2):
+                try:
+                    # 第一次失败后等待短暂网络恢复，再自动重试一次。
+                    await self.__updateInterface(to)
+                    self.setCurrentInterface(to)
+                    return
+                except Exception as e:
+                    last_error = e
+                    last_stack = traceback.format_exc()
+                    if attempt == 0:
+                        logger.warning(
+                            f'Get OPGG data failed, retrying once: {e}', TAG)
+                        await asyncio.sleep(0.35)
 
-            # 让转圈消失，显示界面
-            self.setCurrentInterface(to)
-        except Exception as e:
-            stack = traceback.format_exc()
-            logger.error(f"Get OPGG data failed, {stack}\n{e}", TAG)
-
-            # 记录一下是想要进入到哪个界面时加载出错了
-            self.errorInterface.setFromInterface(to)
-
-            # 显示出错的界面
-            self.setCurrentInterface(self.errorInterface)
+            if last_error is not None:
+                logger.error(
+                    f"Get OPGG data failed, {last_stack}\n{last_error}", TAG)
+                self.errorInterface.setFromInterface(to)
+                self.setCurrentInterface(self.errorInterface)
         finally:
             self.setAutoRefreshEnabled(True)
+
+    @asyncSlot()
+    async def __onRetryOpgg(self):
+        if self.filterLock:
+            return
+        target = self.errorInterface.getFromInterface()
+        if target is not None:
+            await self.updateAndSwitchTo(self.errorInterface, target)
 
     async def __updateInterface(self, interface: QWidget):
         # HomeInterface 无需拉取数据, 直接返回
@@ -663,12 +683,17 @@ class WaitingInterface(QFrame):
 
 
 class ErrorInterface(QFrame):
+    retryRequested = pyqtSignal()
+
     def __init__(self, parent: QWidget = None):
         super().__init__(parent)
 
         self.vBoxLayout = QVBoxLayout(self)
         self.title = QLabel(self.tr("Fetch data failed 😭"))
         self.content = QLabel(self.tr("Please wait and try again"))
+        self.retryButton = QPushButton(self.tr("重试"))
+        self.retryButton.setObjectName('retryButton')
+        self.retryButton.setFixedSize(116, 34)
 
         self.fromInterface: QWidget = None
 
@@ -686,11 +711,14 @@ class ErrorInterface(QFrame):
     def __initWidget(self):
         self.title.setObjectName("titleLabel")
         self.content.setObjectName("contentLabel")
+        self.retryButton.clicked.connect(lambda: self.retryRequested.emit())
 
     def __initLayout(self):
         self.vBoxLayout.setAlignment(Qt.AlignCenter)
         self.vBoxLayout.addWidget(self.title, alignment=Qt.AlignCenter)
         self.vBoxLayout.addWidget(self.content, alignment=Qt.AlignCenter)
+        self.vBoxLayout.addSpacing(14)
+        self.vBoxLayout.addWidget(self.retryButton, alignment=Qt.AlignCenter)
 
 
 class HomeInterface(QFrame):

@@ -54,7 +54,8 @@ from app.lol.tools import (parseAllyGameInfo, parseGameInfoByGameflowSession,
                            getAllyOrderByGameRole, getTeamColor, autoBan, autoPick,
                            autoComplete, autoSwap, autoTrade, ChampionSelection,
                            SERVERS_NAME, SERVERS_SUBSET, showOpggBuild, autoShow,
-                           autoSetSummonerSpell, autoBenchGrab)
+                           autoSetSummonerSpell, autoBenchGrab,
+                           getOpggModeByQueueId, resolveChampionSelectQueueId)
 from app.lol.aram import AramBuff
 from app.lol.champions import ChampionAlias
 from app.lol.opgg import opgg
@@ -1598,7 +1599,10 @@ class MainWindow(FluentWindow):
         # 防御: 极端情况下 res.json() 返回 null -> session 为 None
         cSession = cSession or {}
 
-        self.championSelection.queueId = queueId
+        self.championSelection.queueId = queueId or None
+        if not queueId:
+            queueId = await resolveChampionSelectQueueId(
+                self.championSelection)
 
         # ponytail: 先设 flag 再 show，避免 setWindowFlags 重建窗口
         if cfg.get(cfg.autoShowOpgg):
@@ -2338,18 +2342,9 @@ class MainWindow(FluentWindow):
 
     def __queueIdToOpggMode(self, queueId, status):
         """queueId -> OPGG mode 字符串"""
-        if queueId == 450:
-            return 'aram'
-        if queueId == 2400:
-            return 'aram_mayhem'
-        if queueId in (1700, 1710):
-            return 'arena'
-        if queueId == 1300:
-            return 'nexus_blitz'
-        if queueId in (900, 1900):
-            return 'urf'
-        # 排位/其他
-        return 'ranked' if status in ('ChampSelect', 'InProgress') else ""
+        if status not in ('ChampSelect', 'InProgress'):
+            return ''
+        return getOpggModeByQueueId(queueId)
 
     @asyncSlot()
     async def showHextechWindow(self):
