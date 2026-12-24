@@ -282,6 +282,8 @@ class OpggWindow(OpggWindowBase):
         """选人阶段当前英雄尚未出现时，提前建立正确的模式与页面状态。"""
         if mode != 'aram_mayhem':
             return
+        logger.info(
+            'OPGG prepare mayhem champ select waiting page', TAG)
         self.__setModeWithoutRefresh(mode)
         self.positionComboBox.setVisible(False)
         self.buildInterface.setCurrentChampionId(None)

@@ -25,6 +25,9 @@ def _champ_select_session(champion_id=254):
 
 def test_unknown_queue_is_not_guessed_as_ranked():
     assert getOpggModeByQueueId(2400) == 'aram_mayhem'
+    assert getOpggModeByQueueId(3270) == 'aram_mayhem'
+    assert getOpggModeByQueueId(
+        999999, {'gameMode': 'KIWI', 'mapId': 12}) == 'aram_mayhem'
     assert getOpggModeByQueueId(450) == 'aram'
     assert getOpggModeByQueueId(420) == 'ranked'
     assert getOpggModeByQueueId(0) == ''
@@ -65,7 +68,7 @@ def test_unresolved_queue_defers_opgg_without_poisoning_dedupe():
 
 def test_resolved_mayhem_queue_emits_correct_mode():
     selection = ChampionSelection()
-    selection.queueId = 2400
+    selection.queueId = 3270
     emit = MagicMock()
 
     with patch('app.lol.tools.signalBus',
