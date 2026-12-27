@@ -10,17 +10,9 @@ if getattr(sys, "frozen", False):
 else:
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
-from PyQt5.QtGui import QFont
-from PyQt5.QtCore import Qt, QTranslator, QTimer
-from app.common.qfluentwidgets import FluentTranslator
-from app.common.theme import applyTheme
-from qasync import QApplication, QEventLoop
 import asyncio
 import signal
-from app.common.config import cfg, VERSION, BETA
-from app.common.logger import logger
-from app.common.shutdown_filter import ShutdownFilter
-from app.view.main_window import MainWindow
+from app.common.single_instance import SingleInstance
 
 TAG = "Main"
 
@@ -28,8 +20,29 @@ TAG = "Main"
 def main():
     args = sys.argv
     if len(args) == 2 and args[1] in ['--version', '-v']:
+        from app.common.config import BETA, VERSION
         print(BETA or VERSION)
         return
+
+    instance = SingleInstance("Seraphine")
+    if not instance.is_primary:
+        from PyQt5.QtCore import QCoreApplication
+
+        duplicateApp = QCoreApplication(sys.argv)
+        instance.notify_existing(timeout_ms=30000)
+        duplicateApp.quit()
+        return
+
+    from PyQt5.QtCore import Qt, QTimer, QTranslator
+    from PyQt5.QtGui import QFont
+    from qasync import QApplication, QEventLoop
+
+    from app.common.config import cfg
+    from app.common.logger import logger
+    from app.common.qfluentwidgets import FluentTranslator
+    from app.common.shutdown_filter import ShutdownFilter
+    from app.common.theme import applyTheme
+    from app.view.main_window import MainWindow
 
     if cfg.get(cfg.dpiScale) == "Auto":
         QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -49,6 +62,24 @@ def main():
     app = QApplication(sys.argv)
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
     app.setFont(font)
+
+    mainWindow = None
+    activationPending = False
+
+    def activateExistingWindow():
+        nonlocal activationPending
+        if mainWindow is None:
+            activationPending = True
+            return
+        activationPending = False
+        mainWindow.showNormal()
+        mainWindow.show()
+        mainWindow.raise_()
+        mainWindow.activateWindow()
+
+    if not instance.start_server(activateExistingWindow):
+        logger.warning("Failed to start single-instance activation server", TAG)
+
     # qconfig may resolve Theme.AUTO to the OS dark theme before the Qt
     # palette has been initialized. Apply the same concrete theme to both,
     # otherwise dark-theme text is painted over light-theme scroll areas.
@@ -83,12 +114,15 @@ def main():
     app.installTranslator(fluentTranslator)
     app.installTranslator(seraphineTranslator)
 
-    w = MainWindow()
-    app.aboutToQuit.connect(w.processListener.terminate)
-    w.show()
+    mainWindow = MainWindow()
+    app.aboutToQuit.connect(mainWindow.processListener.terminate)
+    mainWindow.show()
+    if activationPending:
+        activateExistingWindow()
 
     eventLoop.run_until_complete(appCloseEvent.wait())
     eventLoop.close()
+    instance.close()
 
 
 if __name__ == '__main__':
